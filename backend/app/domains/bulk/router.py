@@ -27,10 +27,30 @@ def _spec_or_404(table: str) -> TableSpec:
     return spec
 
 
-def _authorized(db, user, spec: TableSpec) -> TableSpec:
-    """Check the table's privilege and narrow it to the columns this viewer may see."""
+def _authorized(db, user, spec: TableSpec, request: Request | None = None) -> TableSpec:
+    """Check the table's privilege and narrow it to the columns this viewer may
+    see. Without the privilege, a table with a scope may still be opened on
+    one slice the viewer is allowed (`?event_id=…` for an event's managers)."""
+    privs = access.privileges_for(db, user)
+    if spec.privilege in privs:
+        return spec.for_privileges(privs)
+    if spec.scope_column and spec.scope_access and request is not None:
+        raw = request.query_params.get(spec.scope_column, "")
+        if raw.isdigit() and spec.scope_access(db, user, int(raw)):
+            return spec.scoped(int(raw), _pins(db, spec, int(raw))).for_privileges(privs)
     access.require_privilege(db, user, spec.privilege)
-    return spec.for_privileges(access.privileges_for(db, user))
+    return spec  # unreachable: require_privilege raised
+
+
+def _pins(db, spec: TableSpec, value: int) -> dict:
+    """Columns a scoped slice fixes besides its scope: an event's lines sit in
+    the event's season."""
+    if spec.scope_column == "event_id" and spec.column("season_id") is not None:
+        from app.domains.events.models import Event
+        ev = db.get(Event, value)
+        if ev is not None and ev.season_id is not None:
+            return {"season_id": ev.season_id}
+    return {}
 
 
 def _writable_or_400(spec: TableSpec) -> TableSpec:
@@ -60,8 +80,8 @@ def list_tables(db: DB, user: CurrentUser) -> list[TableSummary]:
 
 
 @router.get("/{table}")
-def get_table(table: str, db: DB, user: CurrentUser) -> dict:
-    spec = _authorized(db, user, _spec_or_404(table))
+def get_table(table: str, request: Request, db: DB, user: CurrentUser) -> dict:
+    spec = _authorized(db, user, _spec_or_404(table), request)
     return service.read_table(db, spec)
 
 
@@ -81,21 +101,21 @@ def restore_row(table: str, audit_id: int, db: DB, user: CurrentUser) -> dict:
 
 
 @router.get("/{table}/{row_id}/history")
-def get_history(table: str, row_id: int, db: DB, user: CurrentUser) -> list[dict]:
-    spec = _authorized(db, user, _spec_or_404(table))
+def get_history(table: str, row_id: int, request: Request, db: DB, user: CurrentUser) -> list[dict]:
+    spec = _authorized(db, user, _spec_or_404(table), request)
     return service.row_history(db, spec, row_id)
 
 
 @router.post("/{table}/validate")
-def validate_table(table: str, payload: ApplyRequest, db: DB, user: CurrentUser) -> ApplyResult:
-    spec = _authorized(db, user, _writable_or_400(_spec_or_404(table)))
+def validate_table(table: str, payload: ApplyRequest, request: Request, db: DB, user: CurrentUser) -> ApplyResult:
+    spec = _authorized(db, user, _writable_or_400(_spec_or_404(table)), request)
     _, errors, summary = service.validate(db, spec, payload.rows, payload.deletes)
     return ApplyResult(ok=not errors, errors=errors, summary=summary)
 
 
 @router.post("/{table}")
-def apply_table(table: str, payload: ApplyRequest, db: DB, user: CurrentUser) -> ApplyResult:
-    spec = _authorized(db, user, _writable_or_400(_spec_or_404(table)))
+def apply_table(table: str, payload: ApplyRequest, request: Request, db: DB, user: CurrentUser) -> ApplyResult:
+    spec = _authorized(db, user, _writable_or_400(_spec_or_404(table)), request)
     result = service.apply(db, spec, payload.rows, payload.deletes, user.id, partial=payload.partial)
     if payload.return_rows:
         result["rows"] = service.table_rows(db, spec)

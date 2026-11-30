@@ -12,6 +12,7 @@ import FinanceOverview from '../components/FinanceOverview';
 import { Panel, PanelGrid, StatRow, StatTile, egp } from '../components/charts';
 import EmptyState from '../components/EmptyState';
 import { Ledger } from '../components/finance/Ledger';
+import { EventFeeEditor, SeasonByEvent } from '../components/finance/EventBooks';
 import { HandoverModal, MoneyInModal, MoneyOutModal } from '../components/finance/MoneyForms';
 import { OrbitButton } from '../components/fx';
 import { DuesView } from './MyDuesPage';
@@ -138,7 +139,10 @@ export default function FinancePage() {
     {
       key: 'budget',
       label: 'Budget',
-      children: canEdit ? grid('budget_lines', { fixed: seasonFilter }) : <BudgetByEvent data={dash} />,
+      children: season !== ALL
+        ? <SeasonByEvent seasonId={season} seasons={seasons} canEdit={canEdit} tick={tick} onChanged={refresh} />
+        : canEdit ? grid('budget_lines', { title: 'Every season’s budget lines', note: 'Pick a season above to see its budget event by event.' })
+          : <BudgetByEvent data={dash} />,
     },
     {
       key: 'funding',
@@ -631,11 +635,11 @@ function AdvancedTab({ grid, seasonFilter }: { grid: GridFn; seasonFilter?: Reco
       {view === 'setup' && grid('finance_seasons', { title: 'Seasons' })}
       {view === 'dues' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
-          {grid('dues_tiers', { fixed: seasonFilter, title: 'Tiers' })}
+          {grid('dues_tiers', { fixed: seasonFilter, title: 'Fee presets', note: 'Starting points for an event’s fee: picking one on an event copies it, then the event’s fee can be adjusted on its own.' })}
           {grid('dues_discounts', { fixed: seasonFilter, title: 'Loyalty discounts' })}
           {grid('dues_enrollments', {
             fixed: seasonFilter, title: 'Exceptions',
-            note: 'Everyone on a team of an event with a dues tier owes it automatically (set the tier per event on the Dues tab). Add a row only to add someone who is not on a team, change their tier or maturity, or mark them withdrawn.',
+            note: 'Everyone on a team of an event with a dues fee owes it automatically (set the fee per event on the Dues or Budget tab). Add a row only to add someone who is not on a team, change their tier or maturity, or mark them withdrawn.',
           })}
         </div>
       )}
@@ -663,61 +667,18 @@ function AdvancedTab({ grid, seasonFilter }: { grid: GridFn; seasonFilter?: Reco
   );
 }
 
-/** Which dues tier each live event's team members owe. */
+/** What each of the season's events charges its team members. */
 function EventTiers({ ledger, onChanged }: { ledger: DuesLedger; onChanged: () => void }) {
-  const [tiers, setTiers] = useState<{ id: number; name: string }[]>([]);
-  useEffect(() => {
-    api.get<{ rows: Record<string, string>[] }>('/api/bulk/dues_tiers')
-      .then((r) => setTiers(r.rows.filter((t) => t.season_id === String(ledger.season.id)).map((t) => ({ id: Number(t.id), name: t.name }))))
-      .catch(() => setTiers([]));
-  }, [ledger.season.id]);
-  const ownTier = new Set(tiers.map((t) => t.id));
-  const setStart = async (eventId: number, start: string | null) => {
-    try {
-      await api.put(`/api/finance/events/${eventId}/dues-tier`, { dues_start: start });
-      onChanged();
-    } catch (e) {
-      message.error(e instanceof ApiError ? e.message : 'Could not set the start month');
-    }
-  };
-  const setTier = async (eventId: number, tierId: number | null) => {
-    try {
-      await api.put(`/api/finance/events/${eventId}/dues-tier`, { tier_id: tierId });
-      onChanged();
-    } catch (e) {
-      message.error(e instanceof ApiError ? e.message : 'Could not set the tier');
-    }
-  };
   return (
-    <Panel title="Who owes dues" extra="Everyone on an event's teams owes its tier, monthly from its start month">
-      {!tiers.length ? (
-        <Typography.Text type="secondary">No tiers for {ledger.season.name} yet — add them under Advanced › Dues fees.</Typography.Text>
+    <Panel title="Who owes dues" extra="Everyone on an event's teams owes that event's fee, monthly from its first month">
+      {!ledger.events.length ? (
+        <Typography.Text type="secondary">No events in {ledger.season.name} yet. An event joins the season its start date falls in.</Typography.Text>
       ) : (
-        <div className="fin-tiers">
+        <div className="fin-tiers fin-tiers--fees">
           {ledger.events.map((ev) => (
             <div key={ev.id} className="fin-tiers__row">
               <span>{ev.name}</span>
-              <Space size={6}>
-                {ev.tier_id != null && ownTier.has(ev.tier_id) && (
-                  <Tooltip title="First month its dues fall due (empty = season start)">
-                    <DatePicker
-                      size="small"
-                      picker="month"
-                      style={{ width: 110 }}
-                      placeholder="Season start"
-                      value={ev.dues_start ? dayjs(ev.dues_start) : null}
-                      onChange={(d) => void setStart(ev.id, d ? d.startOf('month').format('YYYY-MM-DD') : null)}
-                    />
-                  </Tooltip>
-                )}
-                <Select
-                  size="small"
-                  style={{ minWidth: 150 }}
-                  value={ev.tier_id != null && ownTier.has(ev.tier_id) ? ev.tier_id : 0}
-                  onChange={(v: number) => void setTier(ev.id, v || null)}
-                  options={[{ value: 0, label: 'No dues' }, ...tiers.map((t) => ({ value: t.id, label: t.name }))]}
-                />
-              </Space>
+              <EventFeeEditor fee={ev} editable onSaved={onChanged} />
             </div>
           ))}
         </div>

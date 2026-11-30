@@ -1,5 +1,5 @@
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
-import { Button, Card, Divider, Skeleton, Input, Popconfirm, Select, Space, Tag, Typography, message } from 'antd';
+import { Button, Card, Collapse, Divider, Skeleton, Input, Popconfirm, Select, Space, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 
 import { api, ApiError } from '../api/client';
@@ -7,6 +7,7 @@ import type { EventDetail, EventTeam, EntityRole, RoleRoot, UserBrief } from '..
 import { useAuth } from '../auth/AuthContext';
 import PositionPicker from './PositionPicker';
 import EventRecord from './EventRecord';
+import { EventMoneyPanel } from './finance/EventBooks';
 import { AwardTag } from './tags';
 import { personOptions } from '../lib/people';
 
@@ -441,6 +442,14 @@ export default function EventDetailPanel({ eventId, onChanged }: {
       <RolesEditor roles={detail.roles} dir={dir} canManage={canManage} onChanged={refresh} />
 
       <EventRecord detail={detail} />
+
+      {(canManage || me?.privileges?.includes('finance.view')) && (
+        <Collapse
+          size="small"
+          style={{ margin: '8px 0' }}
+          items={[{ key: 'money', label: 'Money — budget, funding and dues', children: <EventMoneyPanel eventId={eventId} /> }]}
+        />
+      )}
 
       <Divider style={{ margin: '12px 0' }} />
 

@@ -1,12 +1,13 @@
 """Dues billing per event: who owes what, month by month, and how far behind
 they are.
 
-Every event whose dues tier belongs to a season bills each person on its teams
-separately — someone on two events owes both. A bill ("line") is the tier's
-monthly fee (less the member's loyalty discount) for `tier.months` monthly
-installments, starting in the event's `dues_start` month (else the season's
-start month), each falling due on the season's `collect_day`. The tier's
-one-time fee rides on the first installment.
+Every event of a season that has a fee bills each person on its teams
+separately — someone on two events owes both. A bill ("line") is the event's
+monthly fee (less the member's loyalty discount) for its number of months,
+starting in the event's `dues_start` month (else the season's start month),
+each falling due on the season's `collect_day`. The one-time fee rides on the
+first installment. A dues exception can put one person on a season fee preset
+(a dues tier) instead.
 
 Payments pay off installments oldest first: a payment for an event pays that
 event's installments; a payment with no event (spreadsheet-era rows) or one
@@ -67,12 +68,43 @@ class Installment:
         return 0.0 if self.cancelled else max(self.amount - self.paid, 0.0)
 
 
+@dataclass(frozen=True)
+class Fee:
+    """What a bill charges: an event's own fee or a season preset."""
+    key: tuple[str, int]  # ("event", id) | ("tier", id)
+    name: str
+    monthly_fee: float
+    months: int
+    one_time_fee: float
+
+    @property
+    def total(self) -> float:
+        return (self.monthly_fee or 0) * (self.months or 0) + (self.one_time_fee or 0)
+
+
+def tier_fee(t: DuesTier) -> Fee:
+    return Fee(("tier", t.id), t.name, t.monthly_fee or 0, t.months or 0, t.one_time_fee or 0)
+
+
+def event_fee(ev: Event, presets: dict[int, DuesTier]) -> Fee:
+    """The event's own fee, named after the preset it was copied from while it
+    still matches it."""
+    monthly, months, once = ev.dues_monthly_fee or 0, ev.dues_months or 0, ev.dues_one_time_fee or 0
+    p = presets.get(ev.dues_tier_id) if ev.dues_tier_id else None
+    same = p is not None and (p.monthly_fee or 0, p.months or 0, p.one_time_fee or 0) == (monthly, months, once)
+    return Fee(("event", ev.id), p.name if same else "Event fee", monthly, months, once)
+
+
+def has_fee(ev: Event) -> bool:
+    return bool((ev.dues_monthly_fee or 0) * (ev.dues_months or 0) + (ev.dues_one_time_fee or 0))
+
+
 @dataclass
 class Line:
     """One member's bill for one event (or a manual, event-less enrolment)."""
     event_id: int | None
     event_name: str
-    tier: DuesTier
+    tier: Fee
     monthly_fee: float
     discount: float
     installments: list[Installment]
@@ -97,7 +129,7 @@ class Account:
     payments: list[DuesPayment] = field(default_factory=list)
 
 
-def _schedule(season: FinanceSeason, tier: DuesTier, fee: float, start: date | None) -> list[Installment]:
+def _schedule(season: FinanceSeason, tier: Fee, fee: float, start: date | None) -> list[Installment]:
     if start is None:
         return []
     start = start.replace(day=1)
@@ -112,14 +144,18 @@ def _schedule(season: FinanceSeason, tier: DuesTier, fee: float, start: date | N
     return out
 
 
-def _derived_events(db: Session, season: FinanceSeason, tiers: dict[int, DuesTier]) -> dict[int, list[Event]]:
-    """{user id: [events with a tier of this season they are on a team of]}."""
+def season_events(db: Session, season: FinanceSeason) -> list[Event]:
+    return list(db.scalars(select(Event).where(Event.season_id == season.id).order_by(Event.id)))
+
+
+def _derived_events(db: Session, season: FinanceSeason) -> dict[int, list[Event]]:
+    """{user id: [this season's events with a fee they are on a team of]}."""
     from app.domains.finance.service import event_team_ids
 
     out: dict[int, list[Event]] = defaultdict(list)
-    if not tiers:
-        return out
-    for event in db.scalars(select(Event).where(Event.dues_tier_id.in_(tiers)).order_by(Event.id)):
+    for event in season_events(db, season):
+        if not has_fee(event):
+            continue
         uids: set[int] = set()
         for tid in event_team_ids(db, event.id):
             uids |= team_member_user_ids(db, tid)
@@ -164,7 +200,7 @@ def accounts(db: Session, season: FinanceSeason, member_ids: set[int] | None = N
     discounts = list(db.scalars(select(DuesDiscount).where(DuesDiscount.season_id == season.id)))
     enrollments = {e.member_id: e for e in db.scalars(
         select(DuesEnrollment).where(DuesEnrollment.season_id == season.id))}
-    derived = _derived_events(db, season, tiers)
+    derived = _derived_events(db, season)
     uids = set(derived) | set(enrollments)
     if member_ids is not None:
         uids &= member_ids
@@ -184,7 +220,8 @@ def accounts(db: Session, season: FinanceSeason, member_ids: set[int] | None = N
         years = maturity_of(members.get(uid), override, season)
         disc = discount_for(years, discounts)
         status = e.status if e is not None else EnrollmentStatus.ACTIVE
-        override_tier = tiers.get(e.tier_id) if e is not None and e.tier_id is not None else None
+        preset = tiers.get(e.tier_id) if e is not None and e.tier_id is not None else None
+        override_tier = tier_fee(preset) if preset is not None else None
         override_event = None
         if e is not None and e.event_team_id is not None:
             if e.event_team_id not in team_event_of:
@@ -197,9 +234,9 @@ def accounts(db: Session, season: FinanceSeason, member_ids: set[int] | None = N
         lines: list[Line] = []
         overridden = False
         for ev in derived.get(uid, []):
-            tier = tiers[ev.dues_tier_id]
+            tier = event_fee(ev, tiers)
             if override_tier is not None and (override_event is None or override_event == ev.id):
-                overridden = overridden or override_tier.id != tier.id
+                overridden = True
                 tier = override_tier
             fee = round((tier.monthly_fee or 0) * (1 - disc), 2)
             lines.append(Line(ev.id, ev.name, tier, fee, disc,

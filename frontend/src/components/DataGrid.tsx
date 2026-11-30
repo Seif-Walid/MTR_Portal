@@ -263,10 +263,17 @@ export default function DataGrid({
     [matchesFixed, setRows],
   );
 
+  // the grid's fixed slice rides along as query params: a viewer allowed only
+  // one slice (an event's managers on its budget) is let in on it
+  const bulkUrl = useCallback(() => {
+    const q = new URLSearchParams(fixedRef.current ?? {}).toString();
+    return `/api/bulk/${table}${q ? `?${q}` : ''}`;
+  }, [table]);
+
   const load = useCallback(
     async (fresh = false) => {
       try {
-        const p = await api.get<TablePayload>(`/api/bulk/${table}`);
+        const p = await api.get<TablePayload>(bulkUrl());
         setPayload(p);
         if (fresh) {
           const shown = p.rows.filter(matchesFixed).map(toRow);
@@ -277,7 +284,7 @@ export default function DataGrid({
         message.error(e instanceof ApiError ? e.message : 'Failed to load table');
       }
     },
-    [table, matchesFixed, merge, setRows],
+    [bulkUrl, matchesFixed, merge, setRows],
   );
 
   useEffect(() => {
@@ -397,7 +404,7 @@ export default function DataGrid({
     inflight.current = true;
     setSaveState('saving');
     try {
-      const res = await api.post<ApplyResult>(`/api/bulk/${table}`, {
+      const res = await api.post<ApplyResult>(bulkUrl(), {
         rows: body,
         deletes: [],
         partial: true,
@@ -812,7 +819,7 @@ export default function DataGrid({
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
-          const res = await api.post<ApplyResult>(`/api/bulk/${table}`, {
+          const res = await api.post<ApplyResult>(bulkUrl(), {
             rows: [],
             deletes: saved.map((r) => Number(r.v.id)),
             return_rows: true,

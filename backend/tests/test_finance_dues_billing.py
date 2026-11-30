@@ -65,8 +65,9 @@ def dues(db_session, org):
     member = DuesTier(season_id=season.id, name="Member", monthly_fee=200, months=3, one_time_fee=100)
     db.add_all([cash, insta, active, member])
     db.flush()
-    rov = Event(name="ROV27", dues_tier_id=active.id)
-    gt = Event(name="GT S4", dues_tier_id=member.id, dues_start=date(2026, 10, 1))
+    rov = Event(name="ROV27", season_id=season.id, dues_tier_id=active.id, dues_monthly_fee=600, dues_months=7)
+    gt = Event(name="GT S4", season_id=season.id, dues_tier_id=member.id, dues_monthly_fee=200, dues_months=3,
+               dues_one_time_fee=100, dues_start=date(2026, 10, 1))
     db.add_all([rov, gt])
     db.flush()
     teams = {}

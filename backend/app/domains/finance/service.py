@@ -100,41 +100,12 @@ def maturity(enrollment: DuesEnrollment, season: FinanceSeason) -> int:
     return maturity_of(enrollment.member, enrollment.maturity_override, season)
 
 
-def _tier_total(tier: DuesTier) -> float:
-    return (tier.monthly_fee or 0) * (tier.months or 0) + (tier.one_time_fee or 0)
-
-
 def event_team_ids(db: Session, event_id: int) -> list[int]:
     return list(db.scalars(
         select(EventTeam.id)
         .join(EventCategory, EventCategory.id == EventTeam.category_id)
         .where(EventCategory.event_id == event_id, EventTeam.deleted_at.is_(None))
     ))
-
-
-def derived_roster(db: Session, season: FinanceSeason) -> dict[int, dict]:
-    """Who owes dues this season because they are on an event's team, and on
-    which tier: every event whose dues tier belongs to this season contributes
-    everyone on its teams (membership rows and team role seats). Someone on
-    several events owes the dearest tier once. {user id: {tier, events}}."""
-    tiers = {t.id: t for t in db.scalars(select(DuesTier).where(DuesTier.season_id == season.id))}
-    if not tiers:
-        return {}
-    out: dict[int, dict] = {}
-    for event in db.scalars(select(Event).where(Event.dues_tier_id.in_(tiers)).order_by(Event.id)):
-        tier = tiers[event.dues_tier_id]
-        uids: set[int] = set()
-        for tid in event_team_ids(db, event.id):
-            uids |= team_member_user_ids(db, tid)
-        for uid in uids:
-            cur = out.get(uid)
-            if cur is None:
-                out[uid] = {"tier": tier, "events": [event.name]}
-                continue
-            cur["events"].append(event.name)
-            if _tier_total(tier) > _tier_total(cur["tier"]):
-                cur["tier"] = tier
-    return out
 
 
 def discount_for(years: int, discounts: list[DuesDiscount]) -> float:
@@ -153,7 +124,6 @@ def dues_ledger(db: Session, season: FinanceSeason, today: date | None = None) -
     from app.domains.finance import billing
 
     today = today or date.today()
-    tiers = list(db.scalars(select(DuesTier).where(DuesTier.season_id == season.id).order_by(DuesTier.sort_order, DuesTier.id)))
     accts = billing.accounts(db, season)
     members = {u.id: u for u in db.scalars(select(User).where(User.id.in_(set(accts))))} if accts else {}
     payments = list(db.scalars(select(DuesPayment).where(DuesPayment.season_id == season.id)))
@@ -208,17 +178,19 @@ def dues_ledger(db: Session, season: FinanceSeason, today: date | None = None) -
         })
         if active:
             for ln, raw in zip(lines, acct.lines):
-                tier = raw.tier
-                seg = segments.setdefault((tier.id, acct.discount), {
-                    "tier": tier.name,
+                fee = raw.tier
+                seg = segments.setdefault((fee.key, acct.discount), {
+                    "tier": raw.event_name if fee.key[0] == "event" else fee.name,
+                    "fee": fee.name,
                     "discount": acct.discount,
-                    "base": tier.monthly_fee or 0,
+                    "base": fee.monthly_fee or 0,
                     "monthly_fee": ln["monthly_fee"],
-                    "months": tier.months or 0,
-                    "one_time_fee": tier.one_time_fee or 0,
+                    "months": fee.months or 0,
+                    "one_time_fee": fee.one_time_fee or 0,
                     "members": 0,
                     "projected": 0.0,
-                    "_order": (tiers.index(tier) if tier in tiers else 99, acct.discount),
+                    "_order": (fee.key[0] != "event", raw.event_name if fee.key[0] == "event" else fee.name,
+                               acct.discount),
                 })
                 seg["members"] += 1
                 seg["projected"] += ln["total"]
@@ -248,11 +220,19 @@ def dues_ledger(db: Session, season: FinanceSeason, today: date | None = None) -
         },
         # paid this season but on no team and no exception row
         "unlisted_payers": unlisted,
-        "events": [
-            {"id": ev.id, "name": ev.name, "tier_id": ev.dues_tier_id,
-             "dues_start": ev.dues_start.isoformat() if ev.dues_start else None}
-            for ev in db.scalars(select(Event).where(Event.status != "archived").order_by(Event.name))
-        ],
+        # this season's events and what each charges
+        "events": [event_fee_out(ev) for ev in billing.season_events(db, season)],
+    }
+
+
+def event_fee_out(ev: Event) -> dict:
+    return {
+        "id": ev.id, "name": ev.name, "status": ev.status, "season_id": ev.season_id,
+        "start_date": ev.start_date.isoformat() if ev.start_date else None,
+        "tier_id": ev.dues_tier_id,
+        "monthly_fee": ev.dues_monthly_fee or 0, "months": ev.dues_months or 0,
+        "one_time_fee": ev.dues_one_time_fee or 0,
+        "dues_start": ev.dues_start.isoformat() if ev.dues_start else None,
     }
 
 
@@ -531,6 +511,96 @@ def event_money(db: Session, event_id: int) -> dict:
     }
 
 
+# --- the season as the sum of its events ------------------------------------------
+TEAM_WIDE = "Team-wide"
+
+
+def _money_block(budget: list[BudgetLine], spend: list[Spending], funding: list[FundingLine],
+                 dues_lines: list[dict]) -> dict:
+    needed = sum(b.needed_cost for b in budget)
+    secured = sum(f.amount or 0 for f in funding if f.status == FundingStatus.SECURED)
+    expected = sum(f.amount or 0 for f in funding if f.status == FundingStatus.EXPECTED)
+    projected = sum(ln["total"] for ln in dues_lines if ln["active"])
+    return {
+        "budget_lines": len(budget),
+        "fmv": round(sum(b.fmv for b in budget), 2),
+        "needed": round(needed, 2),
+        "spent": round(sum(s.net for s in spend), 2),
+        "funding_secured": round(secured, 2),
+        "funding_expected": round(expected, 2),
+        "funding_received": round(sum(f.amount or 0 for f in funding if f.received_on is not None), 2),
+        "dues_projected": round(projected, 2),
+        "dues_collected": round(sum(ln["paid"] for ln in dues_lines), 2),
+        "dues_owed_now": round(sum(ln["owed_now"] for ln in dues_lines), 2),
+        "dues_members": sum(1 for ln in dues_lines if ln["active"]),
+        "dues_late": sum(1 for ln in dues_lines if ln["overdue"] > 0),
+        # what the plan still lacks after funding (secured + expected) and projected dues
+        "gap": round(needed - secured - expected - projected, 2),
+    }
+
+
+def _dues_lines_by_event(db: Session, season: FinanceSeason, today: date) -> dict[int | None, list[dict]]:
+    from app.domains.finance import billing
+
+    out: dict[int | None, list[dict]] = defaultdict(list)
+    for acct in billing.accounts(db, season).values():
+        for raw in acct.lines:
+            out[raw.event_id].append(billing.line_out(raw, season, today))
+    return out
+
+
+def season_events_money(db: Session, season: FinanceSeason, today: date | None = None) -> dict:
+    """The season's books event by event — each event's budget, spending,
+    funding and dues — plus the team-wide bucket (everything tied to no
+    event). The season's totals are the sum of these rows."""
+    from app.domains.finance import billing
+
+    today = today or date.today()
+    events = billing.season_events(db, season)
+    budget = list(db.scalars(select(BudgetLine).where(BudgetLine.season_id == season.id)))
+    spend = list(db.scalars(select(Spending).where(Spending.season_id == season.id)))
+    funding = list(db.scalars(select(FundingLine).where(FundingLine.season_id == season.id)))
+    dues = _dues_lines_by_event(db, season, today)
+    own = {ev.id for ev in events}
+
+    def bucket(eid):  # rows of events from another season land in team-wide
+        return eid if eid in own else None
+
+    rows = []
+    for ev in events:
+        rows.append({
+            "event_id": ev.id, "name": ev.name, "status": ev.status,
+            "start_date": ev.start_date.isoformat() if ev.start_date else None,
+            "fee": event_fee_out(ev),
+            **_money_block([b for b in budget if bucket(b.event_id) == ev.id],
+                           [x for x in spend if bucket(x.event_id) == ev.id],
+                           [f for f in funding if bucket(f.event_id) == ev.id],
+                           dues.get(ev.id, [])),
+        })
+    team = _money_block([b for b in budget if bucket(b.event_id) is None],
+                        [x for x in spend if bucket(x.event_id) is None],
+                        [f for f in funding if bucket(f.event_id) is None],
+                        [ln for eid, lns in dues.items() if eid not in own for ln in lns])
+    rows.append({"event_id": None, "name": TEAM_WIDE, "status": None, "start_date": None, "fee": None, **team})
+    keys = [k for k, v in team.items() if isinstance(v, (int, float))]
+    totals = {k: round(sum(r[k] for r in rows), 2) for k in keys}
+    return {"season": _season_out(season), "rows": rows, "totals": totals}
+
+
+def event_finance(db: Session, ev: Event, today: date | None = None) -> dict:
+    """One event's money: its season, fee, and the same block as its row in
+    the season view."""
+    today = today or date.today()
+    season = db.get(FinanceSeason, ev.season_id) if ev.season_id else None
+    out = {"event_id": ev.id, "name": ev.name, "season": _season_out(season) if season else None,
+           "fee": event_fee_out(ev)}
+    if season is None:
+        return {**out, **_money_block([], [], [], [])}
+    q = lambda m: list(db.scalars(select(m).where(m.season_id == season.id, m.event_id == ev.id)))  # noqa: E731
+    lines = _dues_lines_by_event(db, season, today).get(ev.id, [])
+    return {**out, **_money_block(q(BudgetLine), q(Spending), q(FundingLine), lines)}
+
+
 # --- a new season ------------------------------------------------------------------
 ROLL_FORWARD = (BudgetLine, DuesTier, DuesDiscount)
 
@@ -549,7 +619,10 @@ def roll_forward(db: Session, source: FinanceSeason, name: str) -> tuple[Finance
         cols = [c.key for c in model.__table__.columns if c.key not in ("id", "season_id")]
         rows = list(db.scalars(select(model).where(model.season_id == source.id).order_by(model.id)))
         for r in rows:
-            db.add(model(season_id=season.id, **{c: getattr(r, c) for c in cols}))
+            vals = {c: getattr(r, c) for c in cols}
+            if "event_id" in vals:  # last season's events stay there: their plan carries over as team-wide
+                vals["event_id"] = None
+            db.add(model(season_id=season.id, **vals))
         copied[model.__tablename__] = len(rows)
     db.flush()
     return season, copied

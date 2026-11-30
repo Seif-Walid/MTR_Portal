@@ -820,7 +820,7 @@ export interface DuesLedger {
   months: string[];
   rows: DuesRow[];
   projection: {
-    tier: string; discount: number; base: number; monthly_fee: number; months: number;
+    tier: string; fee: string; discount: number; base: number; monthly_fee: number; months: number;
     one_time_fee: number; members: number; projected: number;
   }[];
   totals: {
@@ -829,7 +829,65 @@ export interface DuesLedger {
     owed_now: number; overdue: number; late_members: number;
   };
   unlisted_payers: { member_id: number; name: string; paid: number }[];
-  events: { id: number; name: string; tier_id: number | null; dues_start: string | null }[];
+  events: EventFee[];
+}
+
+/** An event's own dues fee (copied from a season preset, then editable). */
+export interface EventFee {
+  id: number;
+  name: string;
+  status: string | null;
+  season_id: number | null;
+  start_date: string | null;
+  tier_id: number | null;
+  monthly_fee: number;
+  months: number;
+  one_time_fee: number;
+  dues_start: string | null;
+}
+
+/** One event's (or the team-wide bucket's) money in a season. */
+export interface MoneyBlock {
+  budget_lines: number;
+  fmv: number;
+  needed: number;
+  spent: number;
+  funding_secured: number;
+  funding_expected: number;
+  funding_received: number;
+  dues_projected: number;
+  dues_collected: number;
+  dues_owed_now: number;
+  dues_members: number;
+  dues_late: number;
+  gap: number;
+}
+
+export interface SeasonEventRow extends MoneyBlock {
+  event_id: number | null; // null = team-wide
+  name: string;
+  status: string | null;
+  start_date: string | null;
+  fee: EventFee | null;
+}
+
+export interface SeasonEventsMoney {
+  season: FinanceSeasonBrief;
+  rows: SeasonEventRow[];
+  totals: MoneyBlock;
+}
+
+export interface EventFinance extends MoneyBlock {
+  event_id: number;
+  name: string;
+  season: FinanceSeasonBrief | null;
+  fee: EventFee;
+  can_edit_budget: boolean;
+  can_edit_fee: boolean;
+  dues_roster?: {
+    member_id: number; name: string; mtr_id: string | null; total: number; paid: number;
+    owed_now: number; days_late: number; active: boolean;
+  }[];
 }
 
 /** Who holds a money row: an account, or (spreadsheet era) a legacy party. */

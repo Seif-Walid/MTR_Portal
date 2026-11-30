@@ -16,6 +16,7 @@ from app.domains.audit import service as audit
 from app.domains.auth.deps import DB, CurrentUser
 from app.domains.events.models import Event, EventTeam
 from app.domains.finance import billing, dues_jobs, entries, receipts, service
+from app.domains.finance import seasons as _seasons  # noqa: F401 - keeps event seasons in step
 from app.domains.finance.models import (
     DuesPayment,
     DuesReceipt,
@@ -73,8 +74,43 @@ def cash(db: DB, user: CurrentUser) -> dict:
 
 @router.get("/events/{event_id}")
 def event_money(event_id: int, db: DB, user: CurrentUser) -> dict:
+    """One event's money: its season and fee, budget, spending, funding and
+    dues. Finance viewers see every event; an event's managers see theirs."""
+    from app.domains.events import service as events_service
+
+    ev = db.get(Event, event_id)
+    if ev is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such event")
+    sees_books = access.has_privilege(db, user, "finance.view")
+    manages = events_service.can_manage_event(db, user, event_id)
+    if not sees_books and not manages:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only finance or this event's managers can see its money")
+    out = {**service.event_money(db, event_id), **service.event_finance(db, ev)}
+    out["can_edit_budget"] = access.has_privilege(db, user, "finance.edit") or manages
+    out["can_edit_fee"] = access.has_privilege(db, user, "finance.edit")
+    if sees_books and ev.season_id:
+        season = db.get(FinanceSeason, ev.season_id)
+        today = date.today()
+        roster = []
+        for uid, acct in billing.accounts(db, season).items():
+            for raw in acct.lines:
+                if raw.event_id == ev.id:
+                    ln = billing.line_out(raw, season, today)
+                    u = db.get(User, uid)
+                    roster.append({"member_id": uid, "name": u.full_name if u else f"#{uid}",
+                                   "mtr_id": u.mtr_id if u else None, "total": ln["total"], "paid": ln["paid"],
+                                   "owed_now": ln["owed_now"], "days_late": ln["days_late"],
+                                   "active": ln["active"]})
+        out["dues_roster"] = sorted(roster, key=lambda r: (-r["days_late"], r["name"].lower()))
+    return out
+
+
+@router.get("/seasons/{season_id}/events")
+def season_events(season_id: int, db: DB, user: CurrentUser) -> dict:
+    """The season's books event by event, plus the team-wide bucket; the
+    season's totals are their sum."""
     access.require_privilege(db, user, "finance.view")
-    return service.event_money(db, event_id)
+    return service.season_events_money(db, _season_or_current(db, season_id))
 
 
 class RollForwardIn(BaseModel):
@@ -303,23 +339,75 @@ class EventTierIn(BaseModel):
 
 @router.put("/events/{event_id}/dues-tier")
 def set_event_tier(event_id: int, payload: EventTierIn, db: DB, user: CurrentUser) -> dict:
-    """Which dues tier everyone on this event's teams owes (None: no dues)."""
+    """Copy a season fee preset into this event's own fee (None: no dues), and
+    put the event in that preset's season."""
     access.require_privilege(db, user, "finance.edit")
     ev = db.get(Event, event_id)
     if ev is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such event")
-    if payload.tier_id is not None and db.get(DuesTier, payload.tier_id) is None:
-        raise HTTPException(422, "Unknown tier")
-    old = ev.dues_tier_id
-    if "tier_id" in payload.model_fields_set or not payload.model_fields_set:
-        ev.dues_tier_id = payload.tier_id
-    if "dues_start" in payload.model_fields_set:
+    fields = payload.model_fields_set or {"tier_id"}
+    changes: dict = {}
+    if "tier_id" in fields:
+        changes.update(_apply_preset(db, ev, payload.tier_id))
+    if "dues_start" in fields:
         ev.dues_start = payload.dues_start.replace(day=1) if payload.dues_start else None
-    audit.log(db, user.id, "finance", "event_dues_tier", "events", ev.id,
-              {"from": old, "to": ev.dues_tier_id,
-               "dues_start": ev.dues_start.isoformat() if ev.dues_start else None})
+        changes["dues_start"] = ev.dues_start.isoformat() if ev.dues_start else None
+    audit.log(db, user.id, "finance", "event_dues", "events", ev.id, changes)
     db.commit()
     return {"ok": True}
+
+
+def _apply_preset(db: DB, ev: Event, tier_id: int | None) -> dict:
+    if tier_id is None:
+        ev.dues_tier_id, ev.dues_monthly_fee, ev.dues_months, ev.dues_one_time_fee = None, 0, 0, 0
+        return {"tier_id": None}
+    tier = db.get(DuesTier, tier_id)
+    if tier is None:
+        raise HTTPException(422, "Unknown fee preset")
+    ev.dues_tier_id = tier.id
+    ev.dues_monthly_fee, ev.dues_months, ev.dues_one_time_fee = tier.monthly_fee or 0, tier.months or 0, tier.one_time_fee or 0
+    if ev.season_id != tier.season_id:
+        ev.season_id = tier.season_id
+    return {"tier_id": tier.id, "season_id": ev.season_id}
+
+
+class EventDuesIn(BaseModel):
+    season_id: int | None = Field(default=None, description="The season the event's money counts in.")
+    preset_id: int | None = Field(default=None, description="Copy this season fee preset into the fee.")
+    monthly_fee: float | None = Field(default=None, ge=0)
+    months: int | None = Field(default=None, ge=0, le=24)
+    one_time_fee: float | None = Field(default=None, ge=0)
+    dues_start: date | None = Field(default=None, description="First month dues fall due; null = season start.")
+
+
+@router.put("/events/{event_id}/finance")
+def set_event_finance(event_id: int, payload: EventDuesIn, db: DB, user: CurrentUser) -> dict:
+    """An event's money settings: its season and what each member owes —
+    a monthly fee for some months plus an optional one-time fee. Send only the
+    fields to change. All fees zero: the event collects no dues."""
+    access.require_privilege(db, user, "finance.edit")
+    ev = db.get(Event, event_id)
+    if ev is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such event")
+    fields = payload.model_fields_set
+    changes: dict = {}
+    if "season_id" in fields:
+        if payload.season_id is not None and db.get(FinanceSeason, payload.season_id) is None:
+            raise HTTPException(422, "Unknown season")
+        ev.season_id = payload.season_id
+        changes["season_id"] = payload.season_id
+    if "preset_id" in fields:
+        changes.update(_apply_preset(db, ev, payload.preset_id))
+    for f, attr in (("monthly_fee", "dues_monthly_fee"), ("months", "dues_months"), ("one_time_fee", "dues_one_time_fee")):
+        if f in fields:
+            setattr(ev, attr, getattr(payload, f) or 0)
+            changes[f] = getattr(payload, f) or 0
+    if "dues_start" in fields:
+        ev.dues_start = payload.dues_start.replace(day=1) if payload.dues_start else None
+        changes["dues_start"] = ev.dues_start.isoformat() if ev.dues_start else None
+    audit.log(db, user.id, "finance", "event_finance", "events", ev.id, changes)
+    db.commit()
+    return service.event_fee_out(ev)
 
 
 # --- dues: settings, statements, receipts, reminders ------------------------------

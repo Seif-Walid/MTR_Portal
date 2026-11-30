@@ -217,8 +217,9 @@ class Spending(Base):
 
 
 class DuesTier(Base):
-    """A dues tier for one season: e.g. Active (600/mo × 7), Member (200/mo × 7),
-    Mini-robots (one-time fee)."""
+    """A fee preset for one season: e.g. Active (600/mo × 7), Member (200/mo ×
+    7), Mini-robots (one-time fee). Events copy a preset into their own fee;
+    a dues exception can put one person on a preset instead."""
 
     __tablename__ = "dues_tiers"
     __table_args__ = (UniqueConstraint("season_id", "name"),)
@@ -374,12 +375,16 @@ class DuesPayment(Base):
 class FundingLine(Base):
     """Money coming in besides dues: grants, sponsors, in-kind, carry-overs.
     A line is a plan until it is *received* (`received_on` + `holder_id`): then
-    the money sits with that holder and counts in the cash balances."""
+    the money sits with that holder and counts in the cash balances. A line
+    for one event (`event_id`) counts toward that event; none = team-wide."""
 
     __tablename__ = "funding_lines"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     season_id: Mapped[int] = mapped_column(ForeignKey("finance_seasons.id"), index=True)
+    event_id: Mapped[int | None] = mapped_column(
+        ForeignKey("events.id", ondelete="SET NULL"), index=True, nullable=True
+    )
     source: Mapped[str] = mapped_column(String(255))
     type_id: Mapped[int | None] = mapped_column(ForeignKey("finance_options.id"), nullable=True)
     amount: Mapped[float] = mapped_column(Money, default=0)
