@@ -205,9 +205,14 @@ def accounts(db: Session, season: FinanceSeason, member_ids: set[int] | None = N
             lines.append(Line(ev.id, ev.name, tier, fee, disc,
                               _schedule(season, tier, fee, ev.dues_start or season.start_date)))
         if not lines and override_tier is not None:
+            # added by hand: billed under the event of the team they were
+            # added for, else as the season's own dues
+            ev = db.get(Event, override_event) if override_event is not None else None
             fee = round((override_tier.monthly_fee or 0) * (1 - disc), 2)
-            lines.append(Line(None, override_tier.name, override_tier, fee, disc,
-                              _schedule(season, override_tier, fee, season.start_date)))
+            lines.append(Line(ev.id if ev else None, ev.name if ev else f"{season.name} dues",
+                              override_tier, fee, disc,
+                              _schedule(season, override_tier, fee,
+                                        (ev.dues_start if ev else None) or season.start_date)))
 
         acct = Account(uid, lines, years, disc, status, overridden,
                        "team" if derived.get(uid) else "manual", e.note if e is not None else None,
