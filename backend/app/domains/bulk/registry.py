@@ -187,6 +187,11 @@ class TableSpec:
     actor_attr: str | None = None
     # set on a viewer-narrowed copy (for_privileges): the table with every column
     full: "TableSpec | None" = field(default=None, repr=False, compare=False)
+    # someone without `privilege` may still edit one slice of the table — the
+    # rows whose `scope_column` is a value `scope_access(db, user, value)`
+    # allows (e.g. an event's managers edit that event's budget lines)
+    scope_column: str | None = None
+    scope_access: Callable[[object, object, int], bool] | None = field(default=None, repr=False)
 
     def column(self, name: str) -> Column | None:
         return next((c for c in self.columns if c.name == name), None)
@@ -211,10 +216,26 @@ class TableSpec:
         ]
         return self if cols == self.columns else replace(self, columns=cols, full=self)
 
+    def scoped(self, value: int, pinned: dict | None = None) -> "TableSpec":
+        """Only the rows with `scope_column` = value; new rows get it (and
+        `pinned`), and nobody can move a row out of the slice."""
+        col = getattr(self.model, self.scope_column)
+        base = self.where
+        where = (lambda: col == value) if base is None else (lambda: base() & (col == value))
+        frozen = {self.scope_column, *(pinned or {})}
+        cols = [replace(c, editable=False) if c.name in frozen else c for c in self.columns]
+        return replace(self, where=where, columns=cols,
+                       insert_values={**self.insert_values, self.scope_column: value, **(pinned or {})})
+
     def filters(self) -> list:
         out = [] if self.where is None else [self.where()]
         live = self.live_clause()
         return out if live is None else [*out, live]
+
+
+def _manages_event(db, user, event_id: int) -> bool:
+    from app.domains.events.service import can_manage_event
+    return can_manage_event(db, user, event_id)
 
 
 def restricted_attrs(table: str, privileges: set[str]) -> set[str]:
@@ -464,6 +485,7 @@ TABLES: dict[str, TableSpec] = {
     "budget_lines": TableSpec(
         key="budget_lines", label="Budget", model=BudgetLine,
         privilege="finance.edit", delete="hard", group="Finance", home="finance", period_attr="season_id",
+        scope_column="event_id", scope_access=lambda db, user, v: _manages_event(db, user, v),
         description="What the season plans to buy. FMV = full worth; needed cost = what is still to buy after in-stock. Grey columns are computed.",
         columns=[
             Column("id", "int", editable=False),
@@ -572,10 +594,11 @@ TABLES: dict[str, TableSpec] = {
     "funding_lines": TableSpec(
         key="funding_lines", label="Funding", model=FundingLine,
         privilege="finance.edit", delete="hard", group="Finance", home="finance", period_attr="season_id",
-        description="Money coming in besides dues (projected dues are added automatically on the dashboard).",
+        description="Money coming in besides dues (projected dues are added automatically on the dashboard). Pick an event for money meant for one event; leave it empty for team-wide.",
         columns=[
             Column("id", "int", editable=False),
             Column("season_id", "int", ref="fin_season", required=True, label="Season"),
+            Column("event_id", "int", ref="event", label="Event"),
             Column("source", "str", required=True),
             Column("party_id", "int", ref="fin_party", label="Sponsor / contact"),
             Column("type_id", "int", ref="opt_funding_type", label="Type"),

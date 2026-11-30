@@ -82,3 +82,12 @@
 .dues-receipt__lines { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-secondary); }
 .dues-receipt__side { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 @media (max-width: 560px) { .dues-receipt { flex-direction: column; align-items: flex-start; } }
+
+/* --- finance by event ------------------------------------------------------ */
+.fin-tiers--fees { grid-template-columns: 1fr; }
+.fin-tiers--fees .fin-tiers__row { flex-wrap: wrap; align-items: flex-end; padding: 8px 0; }
+.fin-fee { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+.fin-fee > label, .fin-fee > div { display: flex; flex-direction: column; gap: 3px; }
+.fin-fee__total strong { font-variant-numeric: tabular-nums; }
+.fin-evrow { cursor: pointer; }
+.fin-evrow.is-open > td { background: var(--ant-color-primary-bg, rgba(0, 0, 0, 0.04)) !important; }

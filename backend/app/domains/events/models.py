@@ -99,14 +99,26 @@ class Event(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     prep_date: Mapped[str | None] = mapped_column(String(100), nullable=True)
     competition_days: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    # The dues tier everyone on this event's teams owes (finance derives the
-    # season's dues roster from it). NULL: being on this event owes nothing.
+    # The season fee preset (dues tier) this event's fee was copied from.
     dues_tier_id: Mapped[int | None] = mapped_column(
         ForeignKey("dues_tiers.id", ondelete="SET NULL"), index=True, nullable=True
     )
     # First month this event's dues installments fall due; NULL = the season's
     # start month.
     dues_start: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # The finance season the event's money counts in (budget, dues, funding).
+    # Picked from the start date when left empty (finance/seasons.py); a
+    # finance admin can move it.
+    season_id: Mapped[int | None] = mapped_column(
+        ForeignKey("finance_seasons.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    # What each person on the event's teams owes: `dues_monthly_fee` for
+    # `dues_months` months, plus a one-time fee with the first month. All zero:
+    # the event collects nothing. `dues_tier_id` above is the season preset the
+    # fee was last copied from (a label only; these columns are the fee).
+    dues_monthly_fee: Mapped[float] = mapped_column(Numeric(14, 2, asdecimal=False), default=0)
+    dues_months: Mapped[int] = mapped_column(Integer, default=0)
+    dues_one_time_fee: Mapped[float] = mapped_column(Numeric(14, 2, asdecimal=False), default=0)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

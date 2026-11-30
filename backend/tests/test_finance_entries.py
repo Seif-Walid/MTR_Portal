@@ -42,9 +42,9 @@ def fin(db_session, org):
     member = DuesTier(season_id=season.id, name="Member", monthly_fee=200, months=7)
     db.add_all([active, member])
     db.flush()
-    rov = Event(name="ROV27", dues_tier_id=active.id)
-    gt = Event(name="GT S4", dues_tier_id=member.id)
-    other = Event(name="Other")
+    rov = Event(name="ROV27", season_id=season.id, dues_tier_id=active.id, dues_monthly_fee=600, dues_months=7)
+    gt = Event(name="GT S4", season_id=season.id, dues_tier_id=member.id, dues_monthly_fee=200, dues_months=7)
+    other = Event(name="Other", season_id=season.id)
     db.add_all([rov, gt, other])
     db.flush()
     teams = {}
