@@ -62,6 +62,7 @@ const ICONS: Record<string, React.ReactNode> = {
   '/courses': <Ic><path d="M10 5.5C8.3 4.3 6 3.8 3 4v11c3-.2 5.3.3 7 1.5 1.7-1.2 4-1.7 7-1.5V4c-3-.2-5.3.3-7 1.5z" /><path d="M10 5.5v11" /></Ic>,
   '/assistant': <Ic><path d="M4 5.5A2.5 2.5 0 016.5 3h7A2.5 2.5 0 0116 5.5v5a2.5 2.5 0 01-2.5 2.5H9l-3.5 3v-3A2.5 2.5 0 014 10.5z" /><path d="M10 5.6l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z" /></Ic>,
   '/finance': <Ic><rect x="3" y="5" width="14" height="10.5" rx="1.5" /><path d="M3 8.5h14" /><circle cx="13" cy="12" r="1.2" /></Ic>,
+  '/my-dues': <Ic><path d="M5 3h10v14l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3z" /><path d="M7.5 7h5M7.5 10h5M7.5 13h3" /></Ic>,
 };
 
 // --- header eyebrow + title per route ---------------------------------------
@@ -82,6 +83,7 @@ const TITLES: Record<string, [string, string]> = {
   '/members': ['People', 'Members'],
   '/applications': ['People', 'Applications'],
   '/finance': ['Money', 'Finance'],
+  '/my-dues': ['Money', 'My Dues'],
   '/courses': ['Learning', 'Courses'],
   '/assistant': ['Workspace', 'Assistant'],
   '/profile': ['Account', 'Profile'],
@@ -274,6 +276,7 @@ export default function AppLayout() {
         ? [{ key: '/calendar', label: 'Calendar' }]
         : []),
       ...(can(me, 'courses.view') ? [{ key: '/courses', label: 'Courses' }] : []),
+      { key: '/my-dues', label: 'My dues' },
     ] },
     { id: 'ops', title: 'Operations', items: [
       ...(canViewEvents

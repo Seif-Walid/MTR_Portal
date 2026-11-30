@@ -13,6 +13,7 @@ import BulkDataPage from './pages/BulkDataPage';
 import AuditLogPage from './pages/AuditLogPage';
 import EventsPage from './pages/EventsPage';
 import FinancePage from './pages/FinancePage';
+import MyDuesPage from './pages/MyDuesPage';
 import ExplorerPage from './pages/ExplorerPage';
 import MembersPage from './pages/MembersPage';
 import HomePage from './pages/HomePage';
@@ -63,6 +64,7 @@ export default function App() {
           <Route path="/members" element={<MembersPage />} />
           <Route path="/applications" element={<ApplicationsPage />} />
           <Route path="/finance" element={<FinancePage />} />
+          <Route path="/my-dues" element={<MyDuesPage />} />
           <Route path="/tasks" element={<TasksPage />} />
           <Route path="/assistant" element={can(me, 'ai.use') ? <AssistantPage /> : <Navigate to="/home" replace />} />
           <Route path="/calendar" element={<CalendarPage />} />

@@ -21,6 +21,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -99,6 +100,13 @@ class FinanceSeason(Base):
     usd_rate: Mapped[float] = mapped_column(Money, default=50)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    # Dues collection: each monthly installment falls due on `collect_day`;
+    # it is late `grace_days` after that, and a late member is reminded every
+    # `remind_every_days`. Nobody is mailed until `dues_mail_enabled` is on.
+    collect_day: Mapped[int] = mapped_column(Integer, default=1)
+    grace_days: Mapped[int] = mapped_column(Integer, default=7)
+    remind_every_days: Mapped[int] = mapped_column(Integer, default=7)
+    dues_mail_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class FinanceParty(Base):
@@ -263,8 +271,76 @@ class DuesEnrollment(Base):
     tier = relationship(DuesTier, lazy="joined")
 
 
+class ReceiptStatus(StrEnum):
+    PENDING = "pending"  # a member says they paid; finance hasn't confirmed it
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+
+
+class DuesReceipt(Base):
+    """One payment a member made, as the member sees it: a numbered receipt
+    covering one or more events (its `DuesPayment` lines). A finance holder
+    logging money creates it confirmed; a member reporting an online payment
+    creates it `pending` with the requested split in `requested_lines` and a
+    proof screenshot — its payment lines only exist once it is confirmed, so a
+    pending report never counts as paid or as cash on hand."""
+
+    __tablename__ = "dues_receipts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str | None] = mapped_column(String(30), unique=True, nullable=True)
+    season_id: Mapped[int] = mapped_column(ForeignKey("finance_seasons.id"), index=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    paid_on: Mapped[date] = mapped_column(Date)
+    total: Mapped[float] = mapped_column(Money, default=0)
+    method_id: Mapped[int | None] = mapped_column(
+        ForeignKey("finance_options.id", ondelete="SET NULL"), nullable=True
+    )
+    reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default=ReceiptStatus.CONFIRMED, index=True)
+    # JSON [{"event_id": int|null, "amount": float}] — what a pending report asks for
+    requested_lines: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proof: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    proof_mime: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    submitted_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    confirmed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    member = relationship("User", foreign_keys=[member_id], lazy="joined")
+
+
+class DuesMailLog(Base):
+    """Every dues mail sent: the daily job checks it so a member gets each
+    collection notice once per month and an overdue reminder at most every
+    `remind_every_days`, however often the job runs."""
+
+    __tablename__ = "dues_mail_log"
+    __table_args__ = (UniqueConstraint("season_id", "member_id", "kind", "period_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    season_id: Mapped[int] = mapped_column(ForeignKey("finance_seasons.id", ondelete="CASCADE"), index=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # notice | overdue | receipt | rejected
+    period_key: Mapped[str] = mapped_column(String(40))
+    sent_on: Mapped[date] = mapped_column(Date)
+    amount: Mapped[float] = mapped_column(Money, default=0)
+    delivered: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class DuesPayment(Base):
-    """One dues payment (positive) or refund (negative)."""
+    """One dues payment (positive) or refund (negative) toward one event's dues
+    (`event_id`; NULL on spreadsheet-era rows, which are spread over the
+    member's events oldest installment first). Payments made together share a
+    `receipt_id`."""
 
     __tablename__ = "dues_payments"
 
@@ -279,6 +355,12 @@ class DuesPayment(Base):
     # the account that took the money — always whoever logged it
     holder_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    event_id: Mapped[int | None] = mapped_column(
+        ForeignKey("events.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    receipt_id: Mapped[int | None] = mapped_column(
+        ForeignKey("dues_receipts.id", ondelete="SET NULL"), index=True, nullable=True
     )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

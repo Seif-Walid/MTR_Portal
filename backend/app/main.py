@@ -41,6 +41,9 @@ from app.domains.users.router import router as users_router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    from app.domains.finance import dues_jobs
+
+    dues_jobs.start()  # daily dues notices + late reminders
     async with hosted_mcp.lifespan():
         yield
 

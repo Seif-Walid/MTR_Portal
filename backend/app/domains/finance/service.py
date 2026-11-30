@@ -145,88 +145,86 @@ def discount_for(years: int, discounts: list[DuesDiscount]) -> float:
     return best
 
 
-def dues_ledger(db: Session, season: FinanceSeason) -> dict:
-    """The season's dues roster: every enrolment with its maturity, discount,
-    monthly fee, what it paid each month, and what it still owes — plus the
-    projection by segment and the totals."""
-    discounts = list(db.scalars(select(DuesDiscount).where(DuesDiscount.season_id == season.id)))
+def dues_ledger(db: Session, season: FinanceSeason, today: date | None = None) -> dict:
+    """The season's dues roster: every member who owes dues with their
+    maturity, discount, per-event bills (see billing.py), what they paid each
+    month, what they still owe and how late they are — plus the projection by
+    segment and the totals."""
+    from app.domains.finance import billing
+
+    today = today or date.today()
     tiers = list(db.scalars(select(DuesTier).where(DuesTier.season_id == season.id).order_by(DuesTier.sort_order, DuesTier.id)))
-    enrollments = {e.member_id: e for e in db.scalars(
-        select(DuesEnrollment).where(DuesEnrollment.season_id == season.id)
-    )}
-    derived = derived_roster(db, season)
-    members = {u.id: u for u in db.scalars(select(User).where(User.id.in_(set(derived) | set(enrollments))))}
+    accts = billing.accounts(db, season)
+    members = {u.id: u for u in db.scalars(select(User).where(User.id.in_(set(accts))))} if accts else {}
     payments = list(db.scalars(select(DuesPayment).where(DuesPayment.season_id == season.id)))
     months = season_months(season)
     month_keys = [m.strftime("%Y-%m") for m in months]
 
     paid_by_member: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    paid_total: dict[int, float] = defaultdict(float)
     for p in payments:
-        paid_total[p.member_id] += p.amount or 0
         paid_by_member[p.member_id][p.paid_on.strftime("%Y-%m")] += p.amount or 0
 
     rows = []
     segments: dict[tuple[int, float], dict] = {}
-    for uid in set(derived) | set(enrollments):
-        e = enrollments.get(uid)
-        d = derived.get(uid)
-        tier = (e.tier if e is not None and e.tier is not None else None) or (d["tier"] if d else None)
-        override = e.maturity_override if e is not None else None
+    unlisted = []
+    for uid, acct in accts.items():
         member = members.get(uid)
-        years = maturity_of(member, override, season)
-        disc = discount_for(years, discounts)
-        fee = round(((tier.monthly_fee if tier else 0) or 0) * (1 - disc), 2)
-        status = e.status if e is not None else EnrollmentStatus.ACTIVE
-        active = status == EnrollmentStatus.ACTIVE and tier is not None
-        expected_full = (fee * (tier.months or 0) + (tier.one_time_fee or 0)) if tier else 0.0
-        paid = paid_total.get(uid, 0.0)
-        expected = expected_full if active else paid
+        if acct.source == "none":
+            unlisted.append({"member_id": uid, "name": member.full_name if member else f"#{uid}",
+                             "paid": sum(p.amount or 0 for p in acct.payments)})
+            continue
+        st = billing.statement(acct, season, today)
+        lines = st["lines"]
+        active = acct.status == EnrollmentStatus.ACTIVE and bool(lines)
+        paid = st["totals"]["paid"]
+        expected = st["totals"]["total"] if active else paid
+        tier_names = list(dict.fromkeys(ln["tier"] for ln in lines))
         rows.append({
-            "enrollment_id": e.id if e is not None else None,
+            "enrollment_id": acct.enrollment_id,
             "member_id": uid,
             "name": member.full_name if member else "",
             "mtr_id": member.mtr_id if member else None,
-            "tier": tier.name if tier else None,
-            "tier_overridden": bool(e is not None and e.tier_id is not None and d is not None
-                                    and e.tier_id != d["tier"].id),
-            "source": "team" if d else "manual",
-            "events": d["events"] if d else [],
+            "tier": " + ".join(tier_names) if tier_names else None,
+            "tier_overridden": acct.tier_overridden,
+            "source": acct.source,
+            "events": [ln["event"] for ln in lines if ln["event_id"] is not None],
             "joined_at": member.joined_at.date().isoformat() if member and member.joined_at else None,
-            "maturity": years,
-            "maturity_overridden": override is not None,
-            "discount": disc,
-            "monthly_fee": fee,
-            "status": status,
-            "months_due": (tier.months or 0) if tier else 0,
+            "maturity": acct.maturity,
+            "maturity_overridden": False if acct.enrollment_id is None else any(
+                e.maturity_override is not None for e in [db.get(DuesEnrollment, acct.enrollment_id)] if e),
+            "discount": acct.discount,
+            "monthly_fee": round(sum(ln["monthly_fee"] for ln in lines), 2),
+            "status": acct.status,
+            "months_due": max((ln["months"] for ln in lines), default=0),
             "monthly": {k: paid_by_member[uid].get(k, 0.0) for k in month_keys},
             "paid": paid,
             "expected": expected,
-            "balance": expected - paid,
-            "note": e.note if e is not None else None,
+            "balance": round(expected - paid, 2),
+            "owed_now": st["totals"]["owed_now"] if active else 0.0,
+            "overdue": st["totals"]["overdue"] if active else 0.0,
+            "days_late": st["totals"]["days_late"] if active else 0,
+            "lines": lines,
+            "note": acct.note,
         })
         if active:
-            seg = segments.setdefault((tier.id, disc), {
-                "tier": tier.name,
-                "discount": disc,
-                "base": tier.monthly_fee or 0,
-                "monthly_fee": fee,
-                "months": tier.months or 0,
-                "one_time_fee": tier.one_time_fee or 0,
-                "members": 0,
-                "projected": 0.0,
-                "_order": (tiers.index(tier) if tier in tiers else 99, disc),
-            })
-            seg["members"] += 1
-            seg["projected"] += expected_full
+            for ln, raw in zip(lines, acct.lines):
+                tier = raw.tier
+                seg = segments.setdefault((tier.id, acct.discount), {
+                    "tier": tier.name,
+                    "discount": acct.discount,
+                    "base": tier.monthly_fee or 0,
+                    "monthly_fee": ln["monthly_fee"],
+                    "months": tier.months or 0,
+                    "one_time_fee": tier.one_time_fee or 0,
+                    "members": 0,
+                    "projected": 0.0,
+                    "_order": (tiers.index(tier) if tier in tiers else 99, acct.discount),
+                })
+                seg["members"] += 1
+                seg["projected"] += ln["total"]
 
     rows.sort(key=lambda r: (r["status"] != EnrollmentStatus.ACTIVE, r["name"].lower()))
-    on_roster = {r["member_id"] for r in rows}
-    unlisted = sorted(
-        ({"member_id": uid, "name": p.member.full_name if p.member else f"#{uid}", "paid": paid_total[uid]}
-         for uid, p in {p.member_id: p for p in payments}.items() if uid not in on_roster),
-        key=lambda r: r["name"].lower(),
-    )
+    unlisted.sort(key=lambda r: r["name"].lower())
     projection = sorted(segments.values(), key=lambda s: s.pop("_order"))
     collected = sum(p.amount or 0 for p in payments)
     return {
@@ -241,6 +239,9 @@ def dues_ledger(db: Session, season: FinanceSeason) -> dict:
             "collected": collected,
             "expected": sum(r["expected"] for r in rows),
             "balance": sum(r["balance"] for r in rows),
+            "owed_now": sum(r["owed_now"] for r in rows),
+            "overdue": sum(r["overdue"] for r in rows),
+            "late_members": sum(1 for r in rows if r["overdue"] > 0),
             # payments logged for members not enrolled this season
             "unenrolled_paid": collected - sum(r["paid"] for r in rows),
             "by_month": {k: sum(r["monthly"][k] for r in rows) for k in month_keys},
@@ -248,7 +249,8 @@ def dues_ledger(db: Session, season: FinanceSeason) -> dict:
         # paid this season but on no team and no exception row
         "unlisted_payers": unlisted,
         "events": [
-            {"id": ev.id, "name": ev.name, "tier_id": ev.dues_tier_id}
+            {"id": ev.id, "name": ev.name, "tier_id": ev.dues_tier_id,
+             "dues_start": ev.dues_start.isoformat() if ev.dues_start else None}
             for ev in db.scalars(select(Event).where(Event.status != "archived").order_by(Event.name))
         ],
     }
@@ -377,6 +379,10 @@ def _season_out(s: FinanceSeason) -> dict:
         "start_date": s.start_date.isoformat() if s.start_date else None,
         "end_date": s.end_date.isoformat() if s.end_date else None,
         "usd_rate": s.usd_rate,
+        "collect_day": s.collect_day or 1,
+        "grace_days": s.grace_days if s.grace_days is not None else 7,
+        "remind_every_days": s.remind_every_days or 7,
+        "dues_mail_enabled": bool(s.dues_mail_enabled),
     }
 
 

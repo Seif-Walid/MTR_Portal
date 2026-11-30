@@ -11,6 +11,7 @@ Sending never raises into the caller: a mail outage must not fail the request
 that triggered it. Callers get a bool back and the failure is logged.
 """
 
+import base64
 import logging
 import smtplib
 import ssl
@@ -23,6 +24,9 @@ from app.core.config import settings
 
 log = logging.getLogger(__name__)
 
+# (filename, content, mime type e.g. "application/pdf")
+Attachment = tuple[str, bytes, str]
+
 CLOUDFLARE_SEND_URL = "https://api.cloudflare.com/client/v4/accounts/{account_id}/email/sending/send"
 
 
@@ -32,7 +36,7 @@ def _sender(from_addr: str | None, from_name: str | None) -> tuple[str, str]:
 
 def _send_cloudflare(
     to: list[str], subject: str, text: str, html: str | None, sender: tuple[str, str],
-    reply_to: str | None,
+    reply_to: str | None, attachments: list[Attachment] | None = None,
 ) -> None:
     payload: dict = {
         "to": to,
@@ -44,6 +48,11 @@ def _send_cloudflare(
         payload["html"] = html
     if reply_to or settings.mail_reply_to:
         payload["reply_to"] = reply_to or settings.mail_reply_to
+    if attachments:
+        payload["attachments"] = [
+            {"filename": name, "content": base64.b64encode(data).decode(), "type": mime}
+            for name, data, mime in attachments
+        ]
     r = httpx.post(
         CLOUDFLARE_SEND_URL.format(account_id=settings.cloudflare_account_id),
         headers={"Authorization": f"Bearer {settings.cloudflare_api_token}"},
@@ -57,7 +66,7 @@ def _send_cloudflare(
 
 def _send_smtp(
     to: list[str], subject: str, text: str, html: str | None, sender: tuple[str, str],
-    reply_to: str | None,
+    reply_to: str | None, attachments: list[Attachment] | None = None,
 ) -> None:
     msg = EmailMessage()
     msg["From"] = formataddr((sender[1], sender[0]))  # sender is (address, name)
@@ -68,6 +77,9 @@ def _send_smtp(
     msg.set_content(text)
     if html:
         msg.add_alternative(html, subtype="html")
+    for name, data, mime in attachments or []:
+        maintype, _, subtype = mime.partition("/")
+        msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=name)
     if settings.smtp_ssl:
         with smtplib.SMTP_SSL(
             settings.smtp_host, settings.smtp_port, context=ssl.create_default_context(), timeout=15
@@ -94,6 +106,7 @@ def send_email(
     from_address: str | None = None,
     from_name: str | None = None,
     reply_to: str | None = None,
+    attachments: list[Attachment] | None = None,
 ) -> bool:
     """Send one message. Returns True if the transport accepted it."""
     recipients = [to] if isinstance(to, str) else list(to)
@@ -108,9 +121,9 @@ def send_email(
     sender = _sender(from_address, from_name)
     try:
         if backend == "cloudflare":
-            _send_cloudflare(recipients, subject, text, html, sender, reply_to)
+            _send_cloudflare(recipients, subject, text, html, sender, reply_to, attachments)
         elif backend == "smtp":
-            _send_smtp(recipients, subject, text, html, sender, reply_to)
+            _send_smtp(recipients, subject, text, html, sender, reply_to, attachments)
         else:
             log.info("mail disabled; dropped %r to %s", subject, recipients)
             return False
