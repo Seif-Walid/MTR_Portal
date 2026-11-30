@@ -385,7 +385,7 @@ def _dues_view(db: DB, member_id: int, season_id: int | None) -> dict:
         # payments logged before receipts existed (or by correction): no number
         "other_payments": [
             {"id": p.id, "paid_on": p.paid_on.isoformat(), "amount": p.amount,
-             "event": events.get(p.event_id) or "Season dues", "method": options.get(p.method_id),
+             "event": events.get(p.event_id) or f"{season.name} dues", "method": options.get(p.method_id),
              "months": sorted({m for (_e, m, _a) in covers.get(p.id, [])})}
             for p in loose
         ],

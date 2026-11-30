@@ -94,6 +94,8 @@ def test_exceptions_override_the_derived_roster(login, org, fin, db_session):
     assert rows[org["comp_member"].id]["status"] == "withdrawn" and rows[org["comp_member"].id]["balance"] == 0
     assert rows[org["student"].id]["tier"] == "Member" and rows[org["student"].id]["tier_overridden"]
     assert rows[org["mech_emp"].id]["source"] == "manual" and rows[org["mech_emp"].id]["expected"] == 1400
+    # added by hand, on no event team: billed as the season's own dues, never as a bare tier name
+    assert [ln["event"] for ln in rows[org["mech_emp"].id]["lines"]] == ["S4 dues"]
 
 
 def test_dues_logged_by_holder_is_blamed_on_them(login, org, fin, db_session):

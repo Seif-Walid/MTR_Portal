@@ -211,6 +211,11 @@ def reject(db: Session, user: User, receipt_id: int, reason: str) -> DuesReceipt
 
 
 # --- reading -----------------------------------------------------------------------
+def season_name(db: Session, r: DuesReceipt) -> str:
+    s = db.get(FinanceSeason, r.season_id)
+    return s.name if s else "Season"
+
+
 def receipt_out(db: Session, r: DuesReceipt, *, names: dict | None = None) -> dict:
     names = names or {}
     method = db.get(FinanceOption, r.method_id) if r.method_id else None
@@ -226,7 +231,7 @@ def receipt_out(db: Session, r: DuesReceipt, *, names: dict | None = None) -> di
     for ln in raw:
         months = sorted({m for (eid, m, _a) in covers.get(ln.get("payment_id"), [])})
         lines.append({"event_id": ln.get("event_id"),
-                      "event": events.get(ln.get("event_id")) or "Season dues",
+                      "event": events.get(ln.get("event_id")) or f"{season_name(db, r)} dues",
                       "amount": ln["amount"], "months": months})
     confirmer = db.get(User, r.confirmed_by_id) if r.confirmed_by_id else None
     return {
