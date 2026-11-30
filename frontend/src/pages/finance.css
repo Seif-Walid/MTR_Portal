@@ -25,3 +25,60 @@
 
 .fin-tiers { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px 24px; }
 .fin-tiers__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border-light); }
+
+/* --- My Dues --------------------------------------------------------------- */
+.dues-page { display: flex; flex-direction: column; gap: 16px; }
+.dues-h3 { margin: 8px 0 10px; font: 700 15px/1.3 var(--font-display); font-stretch: 112%; color: var(--text-secondary); }
+
+.dues-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.dues-totals > div {
+  display: flex; flex-direction: column; gap: 2px; padding: 12px 14px;
+  border: 1px solid var(--border-light); border-radius: var(--radius-lg); background: var(--surface);
+}
+.dues-totals span, .dues-card__nums span { font-size: 12px; color: var(--text-tertiary); }
+.dues-totals strong { font: 700 22px/1.15 var(--font-display); font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.dues-totals em { font-style: normal; font-size: 11px; color: var(--text-tertiary); }
+.dues-totals .is-owed { border-color: color-mix(in srgb, var(--error) 45%, transparent); }
+.dues-totals .is-owed strong, .dues-card__nums .is-owed strong { color: var(--error-text, var(--error)); }
+
+.dues-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 12px; }
+.dues-card {
+  display: flex; flex-direction: column; gap: 12px; padding: 16px;
+  border: 1px solid var(--border-light); border-radius: var(--radius-xl); background: var(--surface);
+}
+.dues-card__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.dues-card__head h3 { margin: 0; font: 700 16px/1.3 var(--font-display); color: var(--text-primary); }
+.dues-card__sub { font-size: 12.5px; color: var(--text-tertiary); }
+.dues-card__nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.dues-card__nums > div { display: flex; flex-direction: column; }
+.dues-card__nums strong { font-variant-numeric: tabular-nums; color: var(--text-primary); }
+@media (max-width: 480px) { .dues-card__nums { grid-template-columns: repeat(2, 1fr); } }
+
+.dues-bar { height: 4px; border-radius: var(--radius-full); background: var(--surface-alt); overflow: hidden; }
+.dues-bar span { display: block; height: 100%; background: var(--success, var(--primary)); border-radius: inherit; transition: width var(--duration-normal, .2s) var(--ease-out, ease); }
+
+.dues-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.dues-chip {
+  display: inline-flex; flex-direction: column; align-items: center; min-width: 52px; padding: 4px 8px;
+  border-radius: var(--radius-md); border: 1px solid var(--border-light); background: var(--surface-alt);
+  font-size: 11.5px; line-height: 1.25; cursor: default;
+}
+.dues-chip__m { color: var(--text-tertiary); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; font-size: 10.5px; }
+.dues-chip__v { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.dues-chip.is-paid { border-color: color-mix(in srgb, var(--success) 40%, transparent); background: color-mix(in srgb, var(--success) 10%, transparent); }
+.dues-chip.is-paid .dues-chip__v { color: var(--success-text, var(--success)); }
+.dues-chip.is-due, .dues-chip.is-partial { border-color: color-mix(in srgb, var(--primary) 50%, transparent); }
+.dues-chip.is-due .dues-chip__v { color: var(--text-primary); font-weight: 600; }
+.dues-chip.is-overdue { border-color: color-mix(in srgb, var(--error) 55%, transparent); background: color-mix(in srgb, var(--error) 10%, transparent); }
+.dues-chip.is-overdue .dues-chip__v { color: var(--error-text, var(--error)); font-weight: 600; }
+.dues-chip.is-cancelled { opacity: .45; text-decoration: line-through; }
+
+.dues-receipts { display: flex; flex-direction: column; border: 1px solid var(--border-light); border-radius: var(--radius-lg); background: var(--surface); }
+.dues-receipt { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; }
+.dues-receipt + .dues-receipt { border-top: 1px solid var(--border-light); }
+.dues-receipt__main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dues-receipt__title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-weight: 600; }
+.dues-receipt__date { font-weight: 400; font-size: 12.5px; color: var(--text-tertiary); }
+.dues-receipt__lines { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-secondary); }
+.dues-receipt__side { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+@media (max-width: 560px) { .dues-receipt { flex-direction: column; align-items: flex-start; } }

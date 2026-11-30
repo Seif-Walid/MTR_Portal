@@ -58,7 +58,7 @@ def fin(db_session, org):
         teams[ev.name] = t
     db.add_all([
         EventTeamMember(team_id=teams["ROV27"].id, user_id=org["student"].id),
-        EventTeamMember(team_id=teams["GT S4"].id, user_id=org["student"].id),  # both: dearest wins
+        EventTeamMember(team_id=teams["GT S4"].id, user_id=org["student"].id),  # both: owes both
         EventTeamMember(team_id=teams["GT S4"].id, user_id=org["comp_member"].id),
         EventTeamMember(team_id=teams["Other"].id, user_id=org["sw_emp"].id),  # no tier: owes nothing
     ])
@@ -72,8 +72,12 @@ def fin(db_session, org):
 
 def test_roster_derived_from_event_teams(login, org, fin):
     rows = {r["member_id"]: r for r in login("admin").get("/api/finance/dues").json()["rows"]}
-    assert rows[org["student"].id]["tier"] == "Active"  # on ROV27 and GT: the dearer tier
-    assert sorted(rows[org["student"].id]["events"]) == ["GT S4", "ROV27"]
+    # on ROV27 and GT: billed for each event separately
+    student = rows[org["student"].id]
+    assert student["tier"] == "Active + Member"
+    assert sorted(student["events"]) == ["GT S4", "ROV27"]
+    assert student["expected"] == 600 * 7 + 200 * 7
+    assert {ln["event"]: ln["total"] for ln in student["lines"]} == {"ROV27": 4200, "GT S4": 1400}
     assert rows[org["comp_member"].id]["tier"] == "Member" and rows[org["comp_member"].id]["source"] == "team"
     assert org["sw_emp"].id not in rows
 

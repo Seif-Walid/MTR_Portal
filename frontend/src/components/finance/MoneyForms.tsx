@@ -7,7 +7,7 @@ import dayjs, { type Dayjs } from 'dayjs';
 import { useEffect, useMemo, useState } from 'react';
 
 import { api, ApiError } from '../../api/client';
-import type { FinanceFormOptions, MyCash } from '../../api/types';
+import type { DuesLine, FinanceFormOptions, MemberDues, MyCash } from '../../api/types';
 import { egp } from '../charts';
 
 const iso = (d?: Dayjs | null) => (d ? d.format('YYYY-MM-DD') : undefined);
@@ -29,11 +29,18 @@ function useSubmit(onDone: () => void) {
   return { busy, run };
 }
 
-/** Methods as one tap: Cash · Instapay · Bank … */
-function MethodPicker({ value, onChange, options }: {
+/** Methods as one tap: Cash · Instapay · Bank … (a dropdown once there are
+ *  too many to read side by side). */
+export function MethodPicker({ value, onChange, options }: {
   value?: number; onChange?: (v: number) => void; options: { id: number; name: string }[];
 }) {
   if (!options.length) return <Typography.Text type="secondary">No payment methods set up yet (Finance › Advanced › Lists).</Typography.Text>;
+  if (options.length > 4) {
+    return (
+      <Select value={value} onChange={(v: number) => onChange?.(v)} placeholder="Pick a method"
+        options={options.map((m) => ({ value: m.id, label: m.name }))} />
+    );
+  }
   return (
     <Segmented
       block
@@ -86,7 +93,11 @@ interface InValues {
   method_id?: number;
   on?: Dayjs;
   note?: string;
+  reference?: string;
+  split?: Record<string, number>;
 }
+
+const lineKey = (l: DuesLine) => String(l.event_id ?? 'none');
 
 export function MoneyInModal({ open, opts, onClose, onDone }: {
   open: boolean; opts: FinanceFormOptions | null; onClose: () => void; onDone: () => void;
@@ -106,9 +117,21 @@ export function MoneyInModal({ open, opts, onClose, onDone }: {
 
   const owing = opts?.owing ?? [];
   const member = owing.find((o) => o.member_id === memberId);
+  // the member's bills, one per event, to split the payment over
+  const [bills, setBills] = useState<DuesLine[]>([]);
   useEffect(() => {
-    if (member && !form.getFieldValue('amount')) form.setFieldValue('amount', member.monthly_fee || undefined);
-  }, [member, form]);
+    setBills([]);
+    if (kind !== 'dues' || !memberId) return;
+    api.get<MemberDues>(`/api/finance/members/${memberId}/dues${opts?.season ? `?season_id=${opts.season.id}` : ''}`)
+      .then((d) => {
+        const lines = (d.statement?.lines ?? []).filter((l) => l.active);
+        setBills(lines);
+        form.setFieldValue('split', Object.fromEntries(lines.map((l) => [lineKey(l), l.owed_now || 0])));
+      })
+      .catch(() => setBills([]));
+  }, [memberId, kind, opts?.season, form]);
+  const split = Form.useWatch('split', form) ?? {};
+  const splitTotal = Object.values(split).reduce((a, b) => a + (Number(b) || 0), 0);
   const expected = opts?.expected_funding.find((f) => f.id === fundingId);
   useEffect(() => {
     if (expected) form.setFieldValue('amount', expected.amount);
@@ -116,9 +139,15 @@ export function MoneyInModal({ open, opts, onClose, onDone }: {
 
   const submit = (v: InValues) => {
     if (kind === 'dues') {
+      const lines = bills.length
+        ? bills.map((l) => ({ event_id: l.event_id, amount: Number(v.split?.[lineKey(l)] || 0) })).filter((l) => l.amount > 0)
+        : undefined;
+      const total = lines ? lines.reduce((a, l) => a + l.amount, 0) : v.amount ?? 0;
+      if (lines && !lines.length) { message.error('Enter how much they paid.'); return; }
       void run('/api/finance/money-in/dues', {
-        member_id: v.member_id, amount: v.amount, method_id: v.method_id, paid_on: iso(v.on), note: v.note,
-      }, `${egp(v.amount ?? 0)} EGP from ${member?.name ?? 'member'} logged — it's with you now.`);
+        member_id: v.member_id, lines, amount: lines ? undefined : v.amount, method_id: v.method_id,
+        paid_on: iso(v.on), note: v.note, reference: v.reference,
+      }, `${egp(total)} EGP from ${member?.name ?? 'member'} logged — receipt mailed, money is with you now.`);
     } else {
       void run('/api/finance/money-in/funding', {
         amount: v.amount, method_id: v.method_id, received_on: iso(v.on), funding_id: v.funding_id,
@@ -183,15 +212,34 @@ export function MoneyInModal({ open, opts, onClose, onDone }: {
             )}
           </>
         )}
-        <Form.Item name="amount" label="Amount" rules={[{ required: true, message: 'How much?' }]}>
-          <InputNumber style={{ width: '100%' }} addonAfter="EGP" min={kind === 'dues' ? undefined : 0} />
-        </Form.Item>
+        {kind === 'dues' && bills.length > 0 ? (
+          <div style={{ marginBottom: 12 }}>
+            <Typography.Text strong>For which event</Typography.Text>
+            {bills.map((l) => (
+              <Form.Item key={lineKey(l)} name={['split', lineKey(l)]} style={{ margin: '6px 0' }}
+                label={<span>{l.event} <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  · owed now {egp(l.owed_now)}{l.days_late ? ` (${l.days_late}d late)` : ''} · left {egp(l.remaining)}</Typography.Text></span>}>
+                <InputNumber style={{ width: '100%' }} addonAfter="EGP" min={0} />
+              </Form.Item>
+            ))}
+            <Typography.Text type="secondary">Total {egp(splitTotal)} EGP — the member gets a numbered receipt by mail.</Typography.Text>
+          </div>
+        ) : (
+          <Form.Item name="amount" label="Amount" rules={[{ required: true, message: 'How much?' }]}>
+            <InputNumber style={{ width: '100%' }} addonAfter="EGP" min={0} />
+          </Form.Item>
+        )}
         <Form.Item name="method_id" label="How" rules={[{ required: true, message: 'Pick a method' }]}>
           <MethodPicker options={opts?.methods ?? []} />
         </Form.Item>
         <Form.Item name="on" label="Date">
           <DatePicker style={{ width: '100%' }} allowClear={false} />
         </Form.Item>
+        {kind === 'dues' && (
+          <Form.Item name="reference" label="Reference">
+            <Input placeholder="Optional — e.g. InstaPay transaction reference" maxLength={255} />
+          </Form.Item>
+        )}
         <Form.Item name="note" label="Note">
           <Input placeholder="Optional" />
         </Form.Item>

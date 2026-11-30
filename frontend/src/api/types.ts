@@ -651,6 +651,10 @@ export interface FinanceSeasonBrief {
   start_date: string | null;
   end_date: string | null;
   usd_rate: number;
+  collect_day?: number;
+  grace_days?: number;
+  remind_every_days?: number;
+  dues_mail_enabled?: boolean;
 }
 
 export interface CashMatrix {
@@ -715,7 +719,100 @@ export interface DuesRow {
   paid: number;
   expected: number;
   balance: number;
+  owed_now: number;
+  overdue: number;
+  days_late: number;
+  lines: DuesLine[];
   note: string | null;
+}
+
+// --- dues billed per event ----------------------------------------------------
+export type InstallmentStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'overdue' | 'cancelled';
+
+export interface DuesInstallment {
+  month: string; // YYYY-MM
+  due_on: string;
+  amount: number;
+  paid: number;
+  status: InstallmentStatus;
+}
+
+export interface DuesLine {
+  event_id: number | null;
+  event: string;
+  tier: string;
+  monthly_fee: number;
+  discount: number;
+  months: number;
+  one_time_fee: number;
+  total: number;
+  paid: number;
+  remaining: number;
+  owed_now: number;
+  overdue: number;
+  due_this_month: number;
+  oldest_overdue_due_on: string | null;
+  days_late: number;
+  installments: DuesInstallment[];
+  active: boolean;
+}
+
+export interface DuesStatement {
+  member_id: number;
+  status: string;
+  maturity: number;
+  discount: number;
+  lines: DuesLine[];
+  credit: number;
+  totals: {
+    total: number; paid: number; remaining: number; owed_now: number; overdue: number;
+    due_this_month: number; days_late: number;
+  };
+}
+
+export interface DuesReceipt {
+  id: number;
+  number: string | null;
+  status: 'pending' | 'confirmed' | 'rejected';
+  member_id: number;
+  member: string | null;
+  mtr_id: string | null;
+  season_id: number;
+  paid_on: string;
+  total: number;
+  method: string | null;
+  method_id: number | null;
+  reference: string | null;
+  note: string | null;
+  lines: { event_id: number | null; event: string; amount: number; months: string[] }[];
+  has_proof: boolean;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  reject_reason: string | null;
+  created_at: string | null;
+}
+
+export interface MemberDues {
+  seasons: { id: number; name: string; status: string }[];
+  season: FinanceSeasonBrief | null;
+  statement: DuesStatement | null;
+  receipts: DuesReceipt[];
+  other_payments: { id: number; paid_on: string; amount: number; event: string; method: string | null; months: string[] }[];
+  methods?: { id: number; name: string }[];
+}
+
+export interface DuesMailPreview {
+  member_id: number;
+  name: string;
+  email: string | null;
+  season_id: number;
+  season: string;
+  kind: 'notice' | 'overdue';
+  period_key: string;
+  amount: number;
+  days_late: number;
+  mail_enabled: boolean;
+  lines: { event: string; owed_now: number; due_this_month: number; days_late: number }[];
 }
 
 export interface DuesLedger {
@@ -729,9 +826,10 @@ export interface DuesLedger {
   totals: {
     members: number; active: number; projected: number; collected: number; expected: number;
     balance: number; unenrolled_paid: number; by_month: Record<string, number>;
+    owed_now: number; overdue: number; late_members: number;
   };
   unlisted_payers: { member_id: number; name: string; paid: number }[];
-  events: { id: number; name: string; tier_id: number | null }[];
+  events: { id: number; name: string; tier_id: number | null; dues_start: string | null }[];
 }
 
 /** Who holds a money row: an account, or (spreadsheet era) a legacy party. */

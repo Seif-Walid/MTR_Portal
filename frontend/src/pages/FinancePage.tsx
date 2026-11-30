@@ -1,11 +1,11 @@
 import { ArrowDownOutlined, ArrowUpOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons';
-import { Alert, Button, Input, Modal, Segmented, Select, Skeleton, Space, Table, Tabs, Tag, Tooltip, Typography, message, theme } from 'antd';
+import { Alert, Badge, Button, DatePicker, Input, InputNumber, Modal, Segmented, Select, Skeleton, Space, Switch, Table, Tabs, Tag, Tooltip, Typography, message, theme } from 'antd';
 import dayjs from 'dayjs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { api, ApiError } from '../api/client';
-import type { DuesLedger, DuesRow, FinanceDashboard, FinanceFormOptions, FinanceSeasonBrief, MyCash } from '../api/types';
+import type { DuesLedger, DuesMailPreview, DuesReceipt, DuesRow, FinanceDashboard, FinanceFormOptions, FinanceSeasonBrief, MyCash } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import DataGrid from '../components/DataGrid';
 import FinanceOverview from '../components/FinanceOverview';
@@ -14,6 +14,7 @@ import EmptyState from '../components/EmptyState';
 import { Ledger } from '../components/finance/Ledger';
 import { HandoverModal, MoneyInModal, MoneyOutModal } from '../components/finance/MoneyForms';
 import { OrbitButton } from '../components/fx';
+import { DuesView } from './MyDuesPage';
 import './home.css';
 import './finance.css';
 
@@ -35,6 +36,7 @@ export default function FinancePage() {
   const [dash, setDash] = useState<FinanceDashboard | null>(null);
   const [dues, setDues] = useState<DuesLedger | null>(null);
   const [opts, setOpts] = useState<FinanceFormOptions | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
   const [mine, setMine] = useState<MyCash | null>(null);
   const [acting, setActing] = useState<'in' | 'out' | 'hand' | null>(null);
   const [tick, setTick] = useState(0);
@@ -82,7 +84,11 @@ export default function FinancePage() {
   useEffect(() => {
     api.get<FinanceFormOptions>('/api/finance/form-options').then(setOpts).catch(() => setOpts(null));
     api.get<MyCash>('/api/finance/my-cash').then(setMine).catch(() => setMine(null));
-  }, [tick]);
+    if (canHold) {
+      api.get<{ receipts: DuesReceipt[] }>('/api/finance/pending-receipts')
+        .then((r) => setPendingCount(r.receipts.length)).catch(() => setPendingCount(0));
+    }
+  }, [tick, canHold]);
 
   useEffect(() => {
     const q = season === ALL ? '' : `?season_id=${season}`;
@@ -120,8 +126,14 @@ export default function FinancePage() {
     { key: 'overview', label: 'Overview', children: <FinanceOverview data={dash} /> },
     {
       key: 'dues',
-      label: 'Dues',
-      children: <DuesLedgerView ledger={dues} canEdit={canEdit} onChanged={refresh} />,
+      label: pendingCount ? <Badge count={pendingCount} size="small" offset={[8, -2]}>Dues</Badge> : 'Dues',
+      children: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {canHold && <PendingReceipts tick={tick} onChanged={refresh} />}
+          <DuesLedgerView ledger={dues} canEdit={canEdit} onChanged={refresh} />
+          {canEdit && dues && <DuesMail season={dues.season} onChanged={refresh} />}
+        </div>
+      ),
     },
     {
       key: 'budget',
@@ -234,9 +246,11 @@ function DuesLedgerView({ ledger, canEdit, onChanged }: {
   ledger: DuesLedger | null; canEdit: boolean; onChanged: () => void;
 }) {
   const { token } = theme.useToken();
-  const [filter, setFilter] = useState<'all' | 'owing' | 'paid'>('all');
+  const [filter, setFilter] = useState<'all' | 'late' | 'owing' | 'paid'>('all');
+  const [openMember, setOpenMember] = useState<DuesRow | null>(null);
   const rows = useMemo(() => {
     if (!ledger) return [];
+    if (filter === 'late') return ledger.rows.filter((r) => r.overdue > 0);
     if (filter === 'owing') return ledger.rows.filter((r) => r.balance > 0);
     if (filter === 'paid') return ledger.rows.filter((r) => r.paid > 0);
     return ledger.rows;
@@ -265,7 +279,8 @@ function DuesLedgerView({ ledger, canEdit, onChanged }: {
         <StatTile label="Owe dues" value={String(t.members)} sub={`${t.active} active · from event teams`} />
         <StatTile label="Projected this season" value={egp(t.projected)} unit="EGP" sub="Active members × fee × months" />
         <StatTile label="Collected" value={egp(t.collected)} unit="EGP" />
-        <StatTile label="Still owed" value={egp(t.balance)} unit="EGP" tone={t.balance > 0 ? 'danger' : undefined} />
+        <StatTile label="Owed now" value={egp(t.owed_now)} unit="EGP" sub={`${t.late_members} late (past the grace days)`} tone={t.overdue > 0 ? 'danger' : undefined} />
+        <StatTile label="Still owed this season" value={egp(t.balance)} unit="EGP" />
       </StatRow>
       {ledger.unlisted_payers.length > 0 && (
         <Alert
@@ -303,6 +318,7 @@ function DuesLedgerView({ ledger, canEdit, onChanged }: {
             onChange={(v) => setFilter(v as typeof filter)}
             options={[
               { value: 'all', label: 'Everyone' },
+              { value: 'late', label: `Late (${t.late_members})` },
               { value: 'owing', label: 'Owing' },
               { value: 'paid', label: 'Paid something' },
             ]}
@@ -323,7 +339,7 @@ function DuesLedgerView({ ledger, canEdit, onChanged }: {
               width: 220,
               render: (_, r) => (
                 <div>
-                  <div style={{ fontWeight: 500 }}>{r.name}</div>
+                  <Typography.Link style={{ fontWeight: 500 }} onClick={() => setOpenMember(r)}>{r.name}</Typography.Link>
                   <div className="u-mono" style={{ fontSize: 11, color: token.colorTextTertiary }}>
                     {r.mtr_id ?? '—'} · {r.tier ?? 'no tier'}
                     {r.status === 'withdrawn' && <Tag style={{ marginLeft: 6 }}>withdrawn</Tag>}
@@ -349,6 +365,19 @@ function DuesLedgerView({ ledger, canEdit, onChanged }: {
             { title: 'Paid', dataIndex: 'paid', align: 'right', width: 80, render: egp },
             { title: 'Expected', dataIndex: 'expected', align: 'right', width: 86, render: egp },
             {
+              title: 'Owed now',
+              dataIndex: 'owed_now',
+              align: 'right',
+              width: 100,
+              render: (v: number, r) => !v ? <span style={{ color: token.colorTextQuaternary }}>·</span> : (
+                <Tooltip title={r.days_late ? `${r.days_late} days late` : 'Due, not late yet'}>
+                  <span style={{ color: r.overdue > 0 ? token.colorError : undefined, fontVariantNumeric: 'tabular-nums' }}>
+                    {egp(v)}{r.days_late > 0 && <span style={{ fontSize: 11, marginLeft: 4 }}>{r.days_late}d</span>}
+                  </span>
+                </Tooltip>
+              ),
+            },
+            {
               title: 'Balance',
               dataIndex: 'balance',
               align: 'right',
@@ -370,13 +399,171 @@ function DuesLedgerView({ ledger, canEdit, onChanged }: {
                 ))}
                 <Table.Summary.Cell index={3 + ledger.months.length} align="right">{egp(t.collected - t.unenrolled_paid)}</Table.Summary.Cell>
                 <Table.Summary.Cell index={4 + ledger.months.length} align="right">{egp(t.expected)}</Table.Summary.Cell>
-                <Table.Summary.Cell index={5 + ledger.months.length} align="right"><strong>{egp(t.balance)}</strong></Table.Summary.Cell>
+                <Table.Summary.Cell index={5 + ledger.months.length} align="right">{egp(t.owed_now)}</Table.Summary.Cell>
+                <Table.Summary.Cell index={6 + ledger.months.length} align="right"><strong>{egp(t.balance)}</strong></Table.Summary.Cell>
               </Table.Summary.Row>
             </Table.Summary>
           )}
         />
       </Panel>
+      <Modal open={!!openMember} title={openMember?.name} footer={null} width={900} onCancel={() => setOpenMember(null)} destroyOnHidden>
+        {openMember && <DuesView memberId={openMember.member_id} />}
+      </Modal>
     </div>
+  );
+}
+
+/** Payments members reported (InstaPay, transfer…) waiting for a holder. */
+function PendingReceipts({ tick, onChanged }: { tick: number; onChanged: () => void }) {
+  const [rows, setRows] = useState<DuesReceipt[] | null>(null);
+  const [rejecting, setRejecting] = useState<DuesReceipt | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState<number | null>(null);
+  useEffect(() => {
+    api.get<{ receipts: DuesReceipt[] }>('/api/finance/pending-receipts').then((r) => setRows(r.receipts)).catch(() => setRows([]));
+  }, [tick]);
+  if (!rows?.length) return null;
+  const act = async (r: DuesReceipt, kind: 'confirm' | 'reject') => {
+    setBusy(r.id);
+    try {
+      if (kind === 'confirm') {
+        const res = await api.post<{ number: string }>(`/api/finance/receipts/${r.id}/confirm`, {});
+        message.success(`Confirmed — receipt ${res.number} mailed to ${r.member}. The money is logged under you.`);
+      } else {
+        await api.post(`/api/finance/receipts/${r.id}/reject`, { reason });
+        message.success(`${r.member} was told it couldn't be confirmed.`);
+        setRejecting(null);
+      }
+      onChanged();
+    } catch (e) {
+      message.error(e instanceof ApiError ? e.message : 'Could not do that');
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Panel title={`Payments to confirm (${rows.length})`} extra="Check the money reached you, then confirm — the member gets their receipt">
+      <div className="dues-receipts">
+        {rows.map((r) => (
+          <div key={r.id} className="dues-receipt">
+            <div className="dues-receipt__main">
+              <div className="dues-receipt__title">
+                {r.member}{r.mtr_id && <span className="u-mono" style={{ fontWeight: 400, fontSize: 12 }}>{r.mtr_id}</span>}
+                <span className="dues-receipt__date">
+                  {dayjs(r.paid_on).format('D MMM YYYY')}{r.method && ` · ${r.method}`}{r.reference && ` · ref ${r.reference}`}
+                </span>
+              </div>
+              <div className="dues-receipt__lines">
+                {r.lines.map((ln, i) => <span key={i}>{ln.event} · {egp(ln.amount)} EGP</span>)}
+                {r.note && <span>“{r.note}”</span>}
+              </div>
+            </div>
+            <div className="dues-receipt__side">
+              <strong className="fin-amt">{egp(r.total)} EGP</strong>
+              {r.has_proof && <Button size="small" href={`/api/finance/receipts/${r.id}/proof`} target="_blank">Screenshot</Button>}
+              <Button size="small" onClick={() => { setReason(''); setRejecting(r); }}>Can't find it</Button>
+              <Button size="small" type="primary" loading={busy === r.id} onClick={() => void act(r, 'confirm')}>Confirm</Button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <Modal open={!!rejecting} title={`Turn down ${rejecting?.member}'s payment report`} okText="Tell them"
+        okButtonProps={{ danger: true, loading: busy === rejecting?.id }}
+        onOk={() => rejecting && void act(rejecting, 'reject')} onCancel={() => setRejecting(null)}>
+        <Typography.Paragraph type="secondary">They get a mail and a notification with your reason, and can report it again.</Typography.Paragraph>
+        <Input.TextArea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500}
+          placeholder="e.g. No transfer with that reference reached the InstaPay account" />
+      </Modal>
+    </Panel>
+  );
+}
+
+/** When dues fall due, when they're late, the reminder rhythm — and a look at
+ *  who the daily mail would reach. */
+function DuesMail({ season, onChanged }: { season: FinanceSeasonBrief; onChanged: () => void }) {
+  const [on, setOn] = useState(dayjs());
+  const [preview, setPreview] = useState<DuesMailPreview[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [sending, setSending] = useState(false);
+  const load = useCallback(() => {
+    api.get<{ mails: DuesMailPreview[] }>(`/api/finance/dues-mail/preview?on=${on.format('YYYY-MM-DD')}&season_id=${season.id}`)
+      .then((r) => setPreview(r.mails)).catch(() => setPreview([]));
+  }, [on, season.id]);
+  useEffect(load, [load]);
+  const save = async (patch: Partial<FinanceSeasonBrief>) => {
+    setSaving(true);
+    try {
+      await api.put(`/api/finance/seasons/${season.id}/dues-settings`, patch);
+      onChanged();
+    } catch (e) {
+      message.error(e instanceof ApiError ? e.message : 'Could not save');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const sendNow = () => Modal.confirm({
+    title: `Send today's dues mail for ${season.name} now?`,
+    content: `${preview?.length ?? 0} member(s) may get a mail. Each mail still goes at most once.`,
+    okText: 'Send',
+    onOk: async () => {
+      setSending(true);
+      try {
+        const r = await api.post<{ sent: unknown[] }>('/api/finance/dues-mail/send-now', { season_id: season.id });
+        message.success(`${r.sent.length} mail(s) sent.`);
+        load();
+      } catch (e) {
+        message.error(e instanceof ApiError ? e.message : 'Could not send');
+      } finally {
+        setSending(false);
+      }
+    },
+  });
+  const enabled = !!season.dues_mail_enabled;
+  return (
+    <Panel title="Dues mail" extra={
+      <Space>
+        <span className="u-label">Mail members</span>
+        <Switch checked={enabled} loading={saving} onChange={(v) => void save({ dues_mail_enabled: v })} />
+      </Space>
+    }>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {!enabled && (
+          <Alert type="info" showIcon message="Mail is off for this season"
+            description="Nobody gets collection notices or late reminders until you turn it on. Receipts for confirmed payments are always mailed." />
+        )}
+        <div className="fin-tiers">
+          <div className="fin-tiers__row"><span>Dues fall due on day</span>
+            <InputNumber size="small" min={1} max={28} value={season.collect_day ?? 1} onChange={(v) => v && void save({ collect_day: v })} /></div>
+          <div className="fin-tiers__row"><span>Late after (days)</span>
+            <InputNumber size="small" min={0} max={60} value={season.grace_days ?? 7} onChange={(v) => v != null && void save({ grace_days: v })} /></div>
+          <div className="fin-tiers__row"><span>Remind late members every (days)</span>
+            <InputNumber size="small" min={1} max={60} value={season.remind_every_days ?? 7} onChange={(v) => v && void save({ remind_every_days: v })} /></div>
+        </div>
+        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+          On the collection day each member gets one mail listing what they owe that month per event. Once a month is
+          late, they get a reminder, then another every few days until it's paid. Mail goes out at 9:00 Cairo time from finance@.
+        </Typography.Text>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span className="u-label">Who gets mail on</span>
+          <DatePicker value={on} onChange={(d) => d && setOn(d)} allowClear={false} />
+          <Button loading={sending} onClick={sendNow} disabled={!preview?.length || !on.isSame(dayjs(), 'day')}>Send today's now</Button>
+        </div>
+        <Table<DuesMailPreview>
+          size="small"
+          rowKey={(r) => `${r.member_id}-${r.kind}`}
+          dataSource={preview ?? []}
+          loading={preview === null}
+          pagination={{ defaultPageSize: 20, size: 'small', hideOnSinglePage: true }}
+          locale={{ emptyText: <EmptyState compact phrase="Nobody would get a dues mail that day." /> }}
+          columns={[
+            { title: 'Member', dataIndex: 'name', render: (v: string, r) => <>{v}{!r.email && <Tag style={{ marginLeft: 6 }}>no email</Tag>}</> },
+            { title: 'Mail', dataIndex: 'kind', render: (k: string, r) => k === 'notice' ? <Tag>Pay this month</Tag> : <Tag color="error">Late {r.days_late}d</Tag> },
+            { title: 'Events', key: 'ev', render: (_, r) => r.lines.filter((l) => l.owed_now || l.due_this_month).map((l) => l.event).join(' · ') },
+            { title: 'Amount', dataIndex: 'amount', align: 'right', render: (v: number) => <strong>{egp(v)}</strong> },
+          ]}
+        />
+      </div>
+    </Panel>
   );
 }
 
@@ -485,6 +672,14 @@ function EventTiers({ ledger, onChanged }: { ledger: DuesLedger; onChanged: () =
       .catch(() => setTiers([]));
   }, [ledger.season.id]);
   const ownTier = new Set(tiers.map((t) => t.id));
+  const setStart = async (eventId: number, start: string | null) => {
+    try {
+      await api.put(`/api/finance/events/${eventId}/dues-tier`, { dues_start: start });
+      onChanged();
+    } catch (e) {
+      message.error(e instanceof ApiError ? e.message : 'Could not set the start month');
+    }
+  };
   const setTier = async (eventId: number, tierId: number | null) => {
     try {
       await api.put(`/api/finance/events/${eventId}/dues-tier`, { tier_id: tierId });
@@ -494,7 +689,7 @@ function EventTiers({ ledger, onChanged }: { ledger: DuesLedger; onChanged: () =
     }
   };
   return (
-    <Panel title="Who owes dues" extra="Everyone on an event's teams owes its tier">
+    <Panel title="Who owes dues" extra="Everyone on an event's teams owes its tier, monthly from its start month">
       {!tiers.length ? (
         <Typography.Text type="secondary">No tiers for {ledger.season.name} yet — add them under Advanced › Dues fees.</Typography.Text>
       ) : (
@@ -502,13 +697,27 @@ function EventTiers({ ledger, onChanged }: { ledger: DuesLedger; onChanged: () =
           {ledger.events.map((ev) => (
             <div key={ev.id} className="fin-tiers__row">
               <span>{ev.name}</span>
-              <Select
-                size="small"
-                style={{ minWidth: 170 }}
-                value={ev.tier_id != null && ownTier.has(ev.tier_id) ? ev.tier_id : 0}
-                onChange={(v: number) => void setTier(ev.id, v || null)}
-                options={[{ value: 0, label: 'No dues' }, ...tiers.map((t) => ({ value: t.id, label: t.name }))]}
-              />
+              <Space size={6}>
+                {ev.tier_id != null && ownTier.has(ev.tier_id) && (
+                  <Tooltip title="First month its dues fall due (empty = season start)">
+                    <DatePicker
+                      size="small"
+                      picker="month"
+                      style={{ width: 110 }}
+                      placeholder="Season start"
+                      value={ev.dues_start ? dayjs(ev.dues_start) : null}
+                      onChange={(d) => void setStart(ev.id, d ? d.startOf('month').format('YYYY-MM-DD') : null)}
+                    />
+                  </Tooltip>
+                )}
+                <Select
+                  size="small"
+                  style={{ minWidth: 150 }}
+                  value={ev.tier_id != null && ownTier.has(ev.tier_id) ? ev.tier_id : 0}
+                  onChange={(v: number) => void setTier(ev.id, v || null)}
+                  options={[{ value: 0, label: 'No dues' }, ...tiers.map((t) => ({ value: t.id, label: t.name }))]}
+                />
+              </Space>
             </div>
           ))}
         </div>

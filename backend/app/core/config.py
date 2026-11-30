@@ -64,6 +64,13 @@ class Settings(BaseSettings):
     mail_from_address: str = "portal@mindtechrobotics.com"
     mail_from_name: str = "MindTech Robotics"
     mail_reply_to: str = "support@mindtechrobotics.com"
+    # Dues mail (collection notices, receipts, late reminders) goes out from
+    # this alias of the mail account; empty = the default sender above.
+    mail_finance_address: str = "finance@mindtechrobotics.com"
+    mail_finance_name: str = "MTR Finance"
+    # The daily dues mail job (finance/dues_jobs.py). Each season must also
+    # turn its own mails on; this switch stops the job for a whole server.
+    dues_jobs_enabled: bool = True
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""  # needs Email Sending permission
     smtp_host: str = ""

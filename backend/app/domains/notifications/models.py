@@ -15,6 +15,11 @@ class NotificationType(StrEnum):
     REQUEST_ACCEPTED = "request_accepted"
     REQUEST_DECLINED = "request_declined"
     APPLICATION_RECEIVED = "application_received"
+    DUES_NOTICE = "dues_notice"
+    DUES_OVERDUE = "dues_overdue"
+    DUES_RECEIPT = "dues_receipt"
+    DUES_REPORTED = "dues_reported"
+    DUES_REJECTED = "dues_rejected"
 
 
 class Notification(Base):

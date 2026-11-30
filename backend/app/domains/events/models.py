@@ -104,6 +104,9 @@ class Event(Base):
     dues_tier_id: Mapped[int | None] = mapped_column(
         ForeignKey("dues_tiers.id", ondelete="SET NULL"), index=True, nullable=True
     )
+    # First month this event's dues installments fall due; NULL = the season's
+    # start month.
+    dues_start: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

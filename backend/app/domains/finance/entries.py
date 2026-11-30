@@ -113,24 +113,6 @@ def _audit(db: Session, actor_id: int | None, table: str, obj, created: bool = F
 
 
 # --- money in -----------------------------------------------------------------
-def log_dues(db: Session, user: User, *, member_id: int, amount: float, method_id: int | None,
-             paid_on: date, note: str | None) -> DuesPayment:
-    if db.get(User, member_id) is None:
-        _bad("Unknown member.")
-    if not amount:
-        _bad("Enter an amount.")
-    season = season_for(db, paid_on)
-    p = DuesPayment(
-        season_id=season.id, member_id=member_id, amount=amount, paid_on=paid_on,
-        method_id=_option(db, method_id, OptionList.PAYMENT_METHOD, "payment method", required=True),
-        holder_id=user.id, note=(note or None),
-    )
-    db.add(p)
-    db.flush()
-    _audit(db, user.id, "dues_payments", p, created=True)
-    return p
-
-
 def log_funding(db: Session, user: User, *, amount: float, method_id: int | None, received_on: date,
                 funding_id: int | None, party_id: int | None, party_name: str | None,
                 source: str | None, type_id: int | None, note: str | None) -> FundingLine:
@@ -279,6 +261,7 @@ def _entry(kind: str, o, ctx: _Ctx, user_id: int, can_edit_any: bool) -> dict:
         return {**base, "date": o.paid_on.isoformat(), "amount": o.amount or 0, "direction": "in",
                 "title": f"Dues — {o.member.full_name if o.member else '#' + str(o.member_id)}",
                 "member_id": o.member_id, "season_id": o.season_id,
+                "event_id": o.event_id, "event": ctx.events.get(o.event_id), "receipt_id": o.receipt_id,
                 "method": ctx.options.get(o.method_id), "method_id": o.method_id}
     if kind == "funding":
         return {**base, "date": o.received_on.isoformat() if o.received_on else None,
@@ -338,7 +321,7 @@ def ledger(db: Session, user: User, *, season_id: int | None, kind: str | None,
 
 # --- corrections ------------------------------------------------------------------
 EDITABLE = {
-    "dues": {"amount", "method_id", "paid_on", "note", "member_id"},
+    "dues": {"amount", "method_id", "paid_on", "note", "member_id", "event_id"},
     "funding": {"amount", "method_id", "received_on", "note", "source", "party_id", "type_id"},
     "spending": {"item", "count", "unit_cost", "method_id", "spent_on", "event_id", "event_team_id",
                  "category_id", "subcategory_id", "payee_party_id", "receipt", "note"},
@@ -380,6 +363,8 @@ def update_entry(db: Session, user: User, kind: str, entry_id: int, fields: dict
         _bad("They can't hold the team's money.")
     if kind == "dues" and "member_id" in fields and db.get(User, fields["member_id"]) is None:
         _bad("Unknown member.")
+    if kind == "dues" and fields.get("event_id") is not None and db.get(Event, fields["event_id"]) is None:
+        _bad("Unknown event.")
     for k, v in fields.items():
         setattr(obj, k, v)
     # a date moved into another season moves the entry with it
