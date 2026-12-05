@@ -729,12 +729,31 @@ export interface DuesRow {
 // --- dues billed per event ----------------------------------------------------
 export type InstallmentStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'overdue' | 'cancelled';
 
+/** A stored bill: one event's dues for one month. Settled exactly once —
+ *  by a holder recording it, approving the member's proof, or older
+ *  amount-only payments covering it. */
+export interface DuesBill {
+  id: number;
+  text: string;
+  event_id: number | null;
+  month: string;
+  due_on: string;
+  amount: number;
+  status: 'open' | 'settled' | 'void';
+  settled_how: 'recorded' | 'approved' | 'paid_earlier' | null;
+  settled_at: string | null;
+  receipt_id: number | null;
+  receipt_number: string | null;
+  pending_report_id: number | null;
+}
+
 export interface DuesInstallment {
   month: string; // YYYY-MM
   due_on: string;
   amount: number;
   paid: number;
   status: InstallmentStatus;
+  bill?: DuesBill | null;
 }
 
 export interface DuesLine {
@@ -799,6 +818,7 @@ export interface MemberDues {
   receipts: DuesReceipt[];
   other_payments: { id: number; paid_on: string; amount: number; event: string; method: string | null; months: string[] }[];
   methods?: { id: number; name: string }[];
+  can_settle?: boolean;
 }
 
 export interface DuesMailPreview {
@@ -900,6 +920,13 @@ export interface FinanceHolder {
 
 export type LedgerKind = 'dues' | 'funding' | 'spending' | 'handover';
 
+export interface EntryProof {
+  /** attached = a file is on it; declared = the logger said there was none; missing = neither (older entries) */
+  state: 'attached' | 'declared' | 'missing';
+  name: string | null;
+  mime: string | null;
+}
+
 export interface LedgerEntry {
   kind: LedgerKind;
   id: number;
@@ -911,6 +938,7 @@ export interface LedgerEntry {
   mine: boolean;
   can_edit: boolean;
   note: string | null;
+  proof?: EntryProof;
   season_id: number | null;
   method: string | null;
   method_id: number | null;

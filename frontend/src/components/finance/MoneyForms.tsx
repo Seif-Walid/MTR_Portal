@@ -9,19 +9,20 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import type { DuesLine, FinanceFormOptions, MemberDues, MyCash } from '../../api/types';
 import { egp } from '../charts';
+import { ProofInput, proofBody, proofRule, type ProofValue } from './ReceiptProof';
 
 const iso = (d?: Dayjs | null) => (d ? d.format('YYYY-MM-DD') : undefined);
 
 function useSubmit(onDone: () => void) {
   const [busy, setBusy] = useState(false);
-  const run = async (url: string, body: unknown, ok: string) => {
+  const run = async (url: string, body: Record<string, unknown>, proof: ProofValue | undefined, ok: string) => {
     setBusy(true);
     try {
-      await api.post(url, body);
+      await api.post(url, { ...body, ...(await proofBody(proof)) });
       message.success(ok);
       onDone();
     } catch (e) {
-      message.error(e instanceof ApiError ? e.message : 'Could not save it');
+      message.error(e instanceof ApiError || e instanceof Error ? e.message : 'Could not save it');
     } finally {
       setBusy(false);
     }
@@ -95,6 +96,7 @@ interface InValues {
   note?: string;
   reference?: string;
   split?: Record<string, number>;
+  proof?: ProofValue;
 }
 
 const lineKey = (l: DuesLine) => String(l.event_id ?? 'none');
@@ -147,12 +149,12 @@ export function MoneyInModal({ open, opts, onClose, onDone }: {
       void run('/api/finance/money-in/dues', {
         member_id: v.member_id, lines, amount: lines ? undefined : v.amount, method_id: v.method_id,
         paid_on: iso(v.on), note: v.note, reference: v.reference,
-      }, `${egp(total)} EGP from ${member?.name ?? 'member'} logged — receipt mailed, money is with you now.`);
+      }, v.proof, `${egp(total)} EGP from ${member?.name ?? 'member'} logged — receipt mailed, money is with you now.`);
     } else {
       void run('/api/finance/money-in/funding', {
         amount: v.amount, method_id: v.method_id, received_on: iso(v.on), funding_id: v.funding_id,
         source: v.source, type_id: v.type_id, note: v.note, ...contactFields(v.contact),
-      }, `${egp(v.amount ?? 0)} EGP received — it's with you now.`);
+      }, v.proof, `${egp(v.amount ?? 0)} EGP received — it's with you now.`);
     }
   };
 
@@ -240,6 +242,10 @@ export function MoneyInModal({ open, opts, onClose, onDone }: {
             <Input placeholder="Optional — e.g. InstaPay transaction reference" maxLength={255} />
           </Form.Item>
         )}
+        <Form.Item name="proof" label="Receipt" rules={[proofRule]}
+          extra="A photo of the transfer screenshot, deposit slip or handwritten receipt.">
+          <ProofInput />
+        </Form.Item>
         <Form.Item name="note" label="Note">
           <Input placeholder="Optional" />
         </Form.Item>
@@ -262,6 +268,7 @@ interface OutValues {
   payee?: string;
   receipt?: string;
   note?: string;
+  proof?: ProofValue;
 }
 
 export function MoneyOutModal({ open, opts, onClose, onDone }: {
@@ -287,7 +294,7 @@ export function MoneyOutModal({ open, opts, onClose, onDone }: {
       event_id: v.event_id, event_team_id: v.event_team_id, category_id: v.category_id,
       subcategory_id: v.subcategory_id, receipt: v.receipt, note: v.note,
       ...contactFields(v.payee, 'payee_party_id', 'payee_name'),
-    }, `${egp(count * unit)} EGP spent on ${v.item} — logged as paid by you.`);
+    }, v.proof, `${egp(count * unit)} EGP spent on ${v.item} — logged as paid by you.`);
 
   return (
     <Modal
@@ -342,10 +349,14 @@ export function MoneyOutModal({ open, opts, onClose, onDone }: {
           <Form.Item name="on" label="Date">
             <DatePicker style={{ width: '100%' }} allowClear={false} />
           </Form.Item>
-          <Form.Item name="receipt" label="Receipt link">
+          <Form.Item name="receipt" label="Receipt no. / link">
             <Input placeholder="Optional" />
           </Form.Item>
         </div>
+        <Form.Item name="proof" label="Receipt" rules={[proofRule]}
+          extra="A photo of the invoice or receipt for what was bought.">
+          <ProofInput />
+        </Form.Item>
         <Form.Item name="note" label="Note">
           <Input placeholder="Optional" />
         </Form.Item>
@@ -363,6 +374,7 @@ interface HandValues {
   to_method_id?: number;
   on?: Dayjs;
   note?: string;
+  proof?: ProofValue;
 }
 
 export function HandoverModal({ open, opts, mine, onClose, onDone }: {
@@ -388,7 +400,7 @@ export function HandoverModal({ open, opts, mine, onClose, onDone }: {
     void run('/api/finance/handover', {
       to_user_id: v.to_user_id, amount: v.amount, fees: v.fees, from_method_id: v.from_method_id,
       to_method_id: v.to_method_id, on: iso(v.on), note: v.note,
-    }, to?.me ? 'Moved between your methods.' : `Handed ${egp(v.amount ?? 0)} EGP to ${to?.name ?? 'them'}.`);
+    }, v.proof, to?.me ? 'Moved between your methods.' : `Handed ${egp(v.amount ?? 0)} EGP to ${to?.name ?? 'them'}.`);
 
   return (
     <Modal
@@ -425,6 +437,10 @@ export function HandoverModal({ open, opts, mine, onClose, onDone }: {
         </div>
         <Form.Item name="on" label="Date">
           <DatePicker style={{ width: '100%' }} allowClear={false} />
+        </Form.Item>
+        <Form.Item name="proof" label="Receipt" rules={[proofRule]}
+          extra="A photo of the deposit slip, transfer screenshot or signed hand-over note.">
+          <ProofInput />
         </Form.Item>
         <Form.Item name="note" label="Note">
           <Input placeholder="Optional" />

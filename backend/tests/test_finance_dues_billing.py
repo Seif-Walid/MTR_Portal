@@ -142,15 +142,15 @@ def test_payments_pay_the_oldest_first_and_old_rows_spread(db_session, org, dues
 
 
 def test_holder_logs_a_payment_and_the_member_gets_a_receipt(login, db_session, org, dues, sent):
-    r = login("cfo").post("/api/finance/money-in/dues", json={
+    r = login("cfo").post("/api/finance/money-in/dues", json={"no_receipt": True, 
         "member_id": org["student"].id, "amount": 800, "method_id": dues["cash"].id,
         "paid_on": "2026-09-02"})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["number"] == "MTR-R-2026-0001"
     rec = db_session.get(DuesReceipt, body["receipt_id"])
-    lines = {p.event_id: p.amount for p in db_session.query(DuesPayment).filter_by(receipt_id=rec.id)}
-    assert sum(lines.values()) == 800 and all(e is not None for e in lines)
+    pays = db_session.query(DuesPayment).filter_by(receipt_id=rec.id).all()
+    assert sum(p.amount for p in pays) == 800 and all(p.event_id is not None for p in pays)
     assert len(sent) == 1
     mail = sent[0]
     assert mail["to"] == org["student"].email and "MTR-R-2026-0001" in mail["subject"]
@@ -169,7 +169,7 @@ def test_holder_logs_a_payment_and_the_member_gets_a_receipt(login, db_session, 
 def test_explicit_split_must_be_events_the_member_owes(login, org, dues):
     other = Event(name="Elsewhere")
     cfo = login("cfo")
-    r = cfo.post("/api/finance/money-in/dues", json={
+    r = cfo.post("/api/finance/money-in/dues", json={"no_receipt": True, 
         "member_id": org["comp_member"].id, "method_id": dues["cash"].id,
         "lines": [{"event_id": dues["rov"].id, "amount": 600}]})
     assert r.status_code == 422 and "ROV27" in r.text
@@ -217,7 +217,7 @@ def test_report_needs_proof_or_reference_and_rejection_tells_the_member(login, d
 
 
 def test_dues_are_private(login, org, dues):
-    rid = login("cfo").post("/api/finance/money-in/dues", json={
+    rid = login("cfo").post("/api/finance/money-in/dues", json={"no_receipt": True, 
         "member_id": org["student"].id, "amount": 600, "method_id": dues["cash"].id}).json()["receipt_id"]
     assert login("comp_member").get(f"/api/finance/receipts/{rid}/pdf").status_code == 404
     assert login("comp_member").get(f"/api/finance/members/{org['student'].id}/dues").status_code == 403

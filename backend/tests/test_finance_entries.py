@@ -100,7 +100,7 @@ def test_exceptions_override_the_derived_roster(login, org, fin, db_session):
 
 def test_dues_logged_by_holder_is_blamed_on_them(login, org, fin, db_session):
     cfo = login("cfo")
-    r = cfo.post("/api/finance/money-in/dues", json={
+    r = cfo.post("/api/finance/money-in/dues", json={"no_receipt": True, 
         "member_id": org["student"].id, "amount": 600, "method_id": fin["cash"].id,
         # a client can't pick the holder: unknown fields are ignored, holder is the session
         "holder_id": org["admin"].id, "received_by_id": 1,
@@ -115,7 +115,7 @@ def test_dues_logged_by_holder_is_blamed_on_them(login, org, fin, db_session):
 
 def test_logging_money_needs_the_cash_privilege(login, org, fin):
     ceo = login("ceo")
-    assert ceo.post("/api/finance/money-in/dues", json={
+    assert ceo.post("/api/finance/money-in/dues", json={"no_receipt": True, 
         "member_id": org["student"].id, "amount": 600, "method_id": fin["cash"].id,
     }).status_code == 403
     assert ceo.get("/api/finance/ledger").status_code == 200  # but may look
@@ -124,12 +124,12 @@ def test_logging_money_needs_the_cash_privilege(login, org, fin):
 
 def test_spending_checks_team_belongs_to_event(login, org, fin):
     cfo = login("cfo")
-    bad = cfo.post("/api/finance/money-out", json={
+    bad = cfo.post("/api/finance/money-out", json={"no_receipt": True, 
         "item": "Thruster", "amount": 500, "method_id": fin["cash"].id,
         "event_id": fin["rov"].id, "event_team_id": fin["teams"]["GT S4"].id,
     })
     assert bad.status_code == 422
-    ok = cfo.post("/api/finance/money-out", json={
+    ok = cfo.post("/api/finance/money-out", json={"no_receipt": True, 
         "item": "Thruster", "count": 2, "unit_cost": 250, "method_id": fin["cash"].id,
         "event_id": fin["rov"].id, "event_team_id": fin["teams"]["ROV27"].id, "category_id": fin["hw"].id,
         "payee_name": "Makers",
@@ -147,7 +147,7 @@ def test_received_funding_counts_in_cash(login, org, fin, db_session):
     db_session.add(planned)
     db_session.commit()
     cfo = login("cfo")
-    r = cfo.post("/api/finance/money-in/funding", json={
+    r = cfo.post("/api/finance/money-in/funding", json={"no_receipt": True, 
         "funding_id": planned.id, "amount": 4000, "method_id": fin["bank"].id})
     assert r.status_code == 200, r.text
     db_session.refresh(planned)
@@ -159,12 +159,12 @@ def test_received_funding_counts_in_cash(login, org, fin, db_session):
 
 def test_handover_only_to_holders(login, org, fin):
     cfo = login("cfo")
-    cfo.post("/api/finance/money-in/dues", json={
+    cfo.post("/api/finance/money-in/dues", json={"no_receipt": True, 
         "member_id": org["student"].id, "amount": 1000, "method_id": fin["cash"].id})
-    assert cfo.post("/api/finance/handover", json={
+    assert cfo.post("/api/finance/handover", json={"no_receipt": True, 
         "to_user_id": org["student"].id, "amount": 100, "from_method_id": fin["cash"].id,
     }).status_code == 422
-    r = cfo.post("/api/finance/handover", json={
+    r = cfo.post("/api/finance/handover", json={"no_receipt": True, 
         "to_user_id": org["admin"].id, "amount": 300, "fees": 5, "from_method_id": fin["cash"].id,
         "to_method_id": fin["bank"].id})
     assert r.status_code == 200, r.text
@@ -174,7 +174,7 @@ def test_handover_only_to_holders(login, org, fin):
 
 def test_only_the_holder_or_finance_admin_can_correct(login, org, fin, db_session):
     cfo = login("cfo")
-    eid = cfo.post("/api/finance/money-in/dues", json={
+    eid = cfo.post("/api/finance/money-in/dues", json={"no_receipt": True, 
         "member_id": org["student"].id, "amount": 600, "method_id": fin["cash"].id}).json()["id"]
     # another holder (same Lead level as the cfo) without finance.edit
     other = login("mech_lead")
@@ -192,7 +192,7 @@ def test_only_the_holder_or_finance_admin_can_correct(login, org, fin, db_sessio
 
 def test_deleted_entry_restores_with_its_holder(login, org, fin, db_session):
     cfo = login("cfo")
-    eid = cfo.post("/api/finance/money-out", json={
+    eid = cfo.post("/api/finance/money-out", json={"no_receipt": True, 
         "item": "Bolts", "amount": 50, "method_id": fin["cash"].id}).json()["id"]
     assert cfo.delete(f"/api/finance/entries/spending/{eid}").status_code == 200
     trash = login("admin").get("/api/bulk/spendings/trash").json()

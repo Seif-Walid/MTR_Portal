@@ -72,6 +72,29 @@
 .dues-chip.is-overdue { border-color: color-mix(in srgb, var(--error) 55%, transparent); background: color-mix(in srgb, var(--error) 10%, transparent); }
 .dues-chip.is-overdue .dues-chip__v { color: var(--error-text, var(--error)); font-weight: 600; }
 .dues-chip.is-cancelled { opacity: .45; text-decoration: line-through; }
+.dues-chip.is-pending { border-color: color-mix(in srgb, var(--primary) 50%, transparent); background: color-mix(in srgb, var(--primary) 8%, transparent); }
+.dues-chip.is-pending .dues-chip__v { color: var(--primary); }
+
+/* stored bills, one row each */
+.dues-bills { display: flex; flex-direction: column; margin-top: 10px; border-top: 1px solid var(--border-light); }
+.dues-bill { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 10px; padding: 7px 0; font-size: 13px; }
+.dues-bill + .dues-bill { border-top: 1px dashed var(--border-light); }
+.dues-bill__main { display: flex; flex-direction: column; min-width: 0; }
+.dues-bill__text { font-weight: 600; }
+.dues-bill__sub { color: var(--text-tertiary); font-size: 12px; }
+.dues-bill .ant-tag { margin: 0; }
+.dues-bill.is-paid .fin-amt { color: var(--text-tertiary); }
+@media (max-width: 520px) {
+  .dues-bill { grid-template-columns: 1fr auto; }
+  .dues-bill > .ant-tag, .dues-bill > .ant-btn { justify-self: start; }
+}
+
+/* bill picker in the pay / settle dialog */
+.dues-pick { display: flex; flex-direction: column; gap: 2px; margin-bottom: 14px; max-height: 240px; overflow-y: auto;
+  border: 1px solid var(--border-light); border-radius: var(--radius-md); padding: 6px 10px; }
+.dues-pick__row { display: flex; width: 100%; padding: 4px 0; margin: 0 !important; }
+.dues-pick__row > span:last-child { display: flex; align-items: center; flex: 1; }
+.dues-pick__amt { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; }
 
 .dues-receipts { display: flex; flex-direction: column; border: 1px solid var(--border-light); border-radius: var(--radius-lg); background: var(--surface); }
 .dues-receipt { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; }

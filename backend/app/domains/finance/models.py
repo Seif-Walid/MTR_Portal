@@ -26,6 +26,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -70,6 +71,17 @@ class PayableStatus(StrEnum):
 class EnrollmentStatus(StrEnum):
     ACTIVE = "active"
     WITHDRAWN = "withdrawn"
+
+
+class ProofMixin:
+    """A photo/PDF of the receipt, or the logger's word that there was none.
+    New money entries must carry one or the other (see proofs.py); rows from
+    before this rule have neither and read as "no receipt recorded"."""
+
+    proof: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    proof_mime: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    proof_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    no_receipt: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class FinanceOption(Base):
@@ -178,7 +190,7 @@ class BudgetLine(Base):
         return self.needed_qty * self.unit_price_egp
 
 
-class Spending(Base):
+class Spending(ProofMixin, Base):
     """Money actually spent. Net = count × unit cost (EGP)."""
 
     __tablename__ = "spendings"
@@ -304,6 +316,9 @@ class DuesReceipt(Base):
     requested_lines: Mapped[str | None] = mapped_column(Text, nullable=True)
     proof: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     proof_mime: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    proof_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # the holder who logged it said there was no receipt to photograph
+    no_receipt: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     submitted_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -317,6 +332,57 @@ class DuesReceipt(Base):
     )
 
     member = relationship("User", foreign_keys=[member_id], lazy="joined")
+
+
+class BillStatus(StrEnum):
+    OPEN = "open"  # owed (may be partly paid)
+    SETTLED = "settled"  # paid in full — happens exactly once per bill
+    VOID = "void"  # no longer owed (left the team, fee removed); revived if it comes back
+
+
+class SettledHow(StrEnum):
+    RECORDED = "recorded"  # a holder said it is paid (cash in hand, transfer seen)
+    APPROVED = "approved"  # a holder approved the member's proof
+    PAID_EARLIER = "paid_earlier"  # covered by amount-only payments (spreadsheet era, partials)
+
+
+class DuesBill(Base):
+    """One bill, stored: what one member owes for one event in one month (the
+    installment the billing engine schedules), written out as text so it reads
+    on its own.
+
+    Settling is a one-way gate: `bills.settle` flips `status` from open to
+    settled with a conditional UPDATE, so of two holders (or a holder and a
+    member's approved proof) acting at once only one wins; the loser gets a
+    409. The settlement's payment line carries `bill_id`, and `dues_payments`
+    has a unique index on it — the database itself refuses a second one."""
+
+    __tablename__ = "dues_bills"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # "s{season}-m{member}-e{event or 0}-{YYYY-MM}" — one row per installment
+    bill_key: Mapped[str] = mapped_column(String(80), unique=True)
+    season_id: Mapped[int] = mapped_column(ForeignKey("finance_seasons.id", ondelete="CASCADE"), index=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    event_id: Mapped[int | None] = mapped_column(
+        ForeignKey("events.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    month: Mapped[str] = mapped_column(String(7))  # YYYY-MM
+    due_on: Mapped[date] = mapped_column(Date)
+    amount: Mapped[float] = mapped_column(Money, default=0)
+    text: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(20), default=BillStatus.OPEN, index=True)
+    settled_how: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    settled_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    receipt_id: Mapped[int | None] = mapped_column(
+        ForeignKey("dues_receipts.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
 
 
 class DuesMailLog(Base):
@@ -363,6 +429,10 @@ class DuesPayment(Base):
     receipt_id: Mapped[int | None] = mapped_column(
         ForeignKey("dues_receipts.id", ondelete="SET NULL"), index=True, nullable=True
     )
+    # the bill this line settles — unique: a bill is settled by one payment, ever
+    bill_id: Mapped[int | None] = mapped_column(
+        ForeignKey("dues_bills.id", ondelete="SET NULL"), unique=True, nullable=True
+    )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -372,7 +442,7 @@ class DuesPayment(Base):
     holder = relationship("User", foreign_keys=[holder_id], lazy="joined")
 
 
-class FundingLine(Base):
+class FundingLine(ProofMixin, Base):
     """Money coming in besides dues: grants, sponsors, in-kind, carry-overs.
     A line is a plan until it is *received* (`received_on` + `holder_id`): then
     the money sits with that holder and counts in the cash balances. A line
@@ -417,7 +487,7 @@ class Payable(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-class CashTransfer(Base):
+class CashTransfer(ProofMixin, Base):
     """Money handed from one holder to another (`from_user_id` → `to_user_id`).
     A transfer with no sender is an opening balance. The `*_party_id` columns
     are the spreadsheet era's holders, kept read-only for old rows."""

@@ -20,10 +20,11 @@ from app.domains.audit import service as audit
 from app.domains.bulk import service as bulk
 from app.domains.bulk.registry import TABLES
 from app.domains.events.models import Event, EventCategory, EventTeam
-from app.domains.finance import service
+from app.domains.finance import proofs, service
 from app.domains.finance.models import (
     CashTransfer,
     DuesPayment,
+    DuesReceipt,
     FinanceOption,
     FinanceParty,
     FinanceSeason,
@@ -115,7 +116,8 @@ def _audit(db: Session, actor_id: int | None, table: str, obj, created: bool = F
 # --- money in -----------------------------------------------------------------
 def log_funding(db: Session, user: User, *, amount: float, method_id: int | None, received_on: date,
                 funding_id: int | None, party_id: int | None, party_name: str | None,
-                source: str | None, type_id: int | None, note: str | None) -> FundingLine:
+                source: str | None, type_id: int | None, note: str | None,
+                proof: tuple | None = None, no_receipt: bool = False) -> FundingLine:
     """Sponsor / grant / other money received. Either settles an expected
     funding line (`funding_id`) or records a new one already received."""
     method = _option(db, method_id, OptionList.PAYMENT_METHOD, "payment method", required=True)
@@ -133,6 +135,7 @@ def log_funding(db: Session, user: User, *, amount: float, method_id: int | None
         f.amount, f.status = amount, FundingStatus.SECURED
         if note:
             f.note = note
+        proofs.put(f, proof, no_receipt)
         db.flush()
         _audit(db, user.id, "funding_lines", f, before=before)
         return f
@@ -146,6 +149,7 @@ def log_funding(db: Session, user: User, *, amount: float, method_id: int | None
         amount=amount, status=FundingStatus.SECURED, received_on=received_on,
         method_id=method, holder_id=user.id, note=(note or None),
     )
+    proofs.put(f, proof, no_receipt)
     db.add(f)
     db.flush()
     _audit(db, user.id, "funding_lines", f, created=True)
@@ -175,7 +179,7 @@ def log_spending(db: Session, user: User, *, item: str, amount: float | None, co
                  unit_cost: float | None, method_id: int | None, spent_on: date, event_id: int | None,
                  event_team_id: int | None, category_id: int | None, subcategory_id: int | None,
                  payee_party_id: int | None, payee_name: str | None, receipt: str | None,
-                 note: str | None) -> Spending:
+                 note: str | None, proof: tuple | None = None, no_receipt: bool = False) -> Spending:
     item = (item or "").strip()
     if not item:
         _bad("Say what the money was spent on.")
@@ -194,6 +198,7 @@ def log_spending(db: Session, user: User, *, item: str, amount: float | None, co
         payee_party_id=_party(db, payee_party_id, payee_name),
         receipt=(receipt or None), note=(note or None), holder_id=user.id,
     )
+    proofs.put(s, proof, no_receipt)
     db.add(s)
     db.flush()
     _audit(db, user.id, "spendings", s, created=True)
@@ -203,7 +208,7 @@ def log_spending(db: Session, user: User, *, item: str, amount: float | None, co
 # --- hand-over ------------------------------------------------------------------
 def handover(db: Session, user: User, *, to_user_id: int, amount: float, fees: float | None,
              from_method_id: int | None, to_method_id: int | None, on: date,
-             note: str | None) -> CashTransfer:
+             note: str | None, proof: tuple | None = None, no_receipt: bool = False) -> CashTransfer:
     # handing to yourself is allowed: moving money between methods (cash → bank)
     if to_user_id not in service.cash_holder_ids(db):
         _bad("They can't hold the team's money — pick someone with the cash-holder privilege.")
@@ -217,6 +222,7 @@ def handover(db: Session, user: User, *, to_user_id: int, amount: float, fees: f
         transferred_on=on, from_user_id=user.id, to_user_id=to_user_id, amount=amount,
         fees=fees or 0, from_method_id=frm, to_method_id=to, note=(note or None),
     )
+    proofs.put(t, proof, no_receipt)
     db.add(t)
     db.flush()
     _audit(db, user.id, "cash_transfers", t, created=True)
@@ -238,6 +244,7 @@ class _Ctx:
     options: dict[int, str]
     events: dict[int, str]
     teams: dict[int, str]
+    receipts: dict[int, DuesReceipt]
 
 
 def _holder_of(kind: str, obj) -> service.HolderKey | None:
@@ -256,7 +263,8 @@ def _entry(kind: str, o, ctx: _Ctx, user_id: int, can_edit_any: bool) -> dict:
     holder = ctx.holders.out(key)
     mine = key == ("user", user_id)
     base = {"kind": kind, "id": o.id, "holder": holder, "mine": mine,
-            "can_edit": mine or can_edit_any, "note": o.note}
+            "can_edit": mine or can_edit_any, "note": o.note,
+            "proof": proofs.info(ctx.receipts.get(o.receipt_id) if kind == "dues" else o)}
     if kind == "dues":
         return {**base, "date": o.paid_on.isoformat(), "amount": o.amount or 0, "direction": "in",
                 "title": f"Dues — {o.member.full_name if o.member else '#' + str(o.member_id)}",
@@ -295,6 +303,7 @@ def ledger(db: Session, user: User, *, season_id: int | None, kind: str | None,
         options={o.id: o.value for o in db.scalars(select(FinanceOption))},
         events={e.id: e.name for e in db.scalars(select(Event))},
         teams={t.id: t.path_name for t in db.scalars(select(EventTeam))},
+        receipts={r.id: r for r in db.scalars(select(DuesReceipt))},
     )
     out: list[dict] = []
     for k, (_table, model) in KINDS.items():
@@ -374,6 +383,22 @@ def update_entry(db: Session, user: User, kind: str, entry_id: int, fields: dict
     db.flush()
     _audit(db, user.id, table, obj, before=before)
     return obj
+
+
+def set_proof(db: Session, user: User, kind: str, entry_id: int, file: tuple | None,
+              no_receipt: bool, can_edit_any: bool) -> dict:
+    """Attach a receipt to an entry after the fact, or say it had none."""
+    obj = _load(db, kind, entry_id)
+    _may_touch(db, user, kind, obj, can_edit_any)
+    proofs.require(file, no_receipt)
+    target = proofs.holder_of(db, kind, obj)
+    before = proofs.state(target)
+    proofs.put(target, file, no_receipt)
+    db.flush()
+    after = proofs.state(target)
+    audit.log(db, user.id, "finance", "receipt", KINDS[kind][0], obj.id,
+              {"changes": {"receipt": [before, after]}, "file": file[2] if file else None})
+    return proofs.info(target)
 
 
 def delete_entry(db: Session, user: User, kind: str, entry_id: int, can_edit_any: bool) -> None:
