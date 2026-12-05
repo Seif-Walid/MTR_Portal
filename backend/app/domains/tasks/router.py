@@ -243,29 +243,54 @@ def edit_task(task_id: int, payload: TaskEdit, db: DB, user: CurrentUser) -> Tas
     if user.id != task.assigner_id and not access.is_top(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the assigner can edit a task")
     changed: dict[str, str] = {}
+    summary: list[str] = []  # short phrases for the headline
+    lines: list[str] = []  # the specifics, for the email
+    fmt = lambda d: f"{d:%a %d %b %Y}" if d else "none"  # noqa: E731
     if payload.title is not None and payload.title != task.title:
         changed["title"] = task.title
+        summary.append("renamed")
+        lines.append(f'Renamed from "{task.title}" to "{payload.title}"')
         task.title = payload.title
     if payload.description is not None and payload.description != task.description:
         changed["description"] = "updated"
+        new_desc = payload.description.strip()
+        summary.append("description updated" if new_desc else "description removed")
+        lines.append(f"New description:\n{new_desc}" if new_desc else "The description was removed.")
         task.description = payload.description
-    if payload.clear_due_date:
-        task.due_date = None
-        changed["due_date"] = "cleared"
-    elif payload.due_date is not None and payload.due_date != task.due_date:
-        changed["due_date"] = str(task.due_date)
-        task.due_date = payload.due_date
+    new_due = None if payload.clear_due_date else payload.due_date
+    if (payload.clear_due_date or payload.due_date is not None) and new_due != task.due_date:
+        old_due = task.due_date
+        changed["due_date"] = str(old_due) if new_due else "cleared"
+        if new_due is None:
+            phrase = "due date removed"
+        elif old_due is None:
+            phrase = "due date set"
+        else:
+            phrase = "due date moved earlier" if new_due < old_due else "due date moved later"
+        summary.append(phrase)
+        lines.append(f"{phrase[0].upper()}{phrase[1:]}: {fmt(old_due)} → {fmt(new_due)}")
+        task.due_date = new_due
     if payload.priority is not None and payload.priority != task.priority:
         changed["priority"] = task.priority
+        summary.append("priority changed")
+        lines.append(f"Priority: {str(task.priority).title()} → {str(payload.priority).title()}")
         task.priority = payload.priority
     if payload.category is not None and payload.category != task.category:
         changed["category"] = task.category or ""
+        summary.append("category changed")
+        lines.append(f"Category: {task.category or 'none'} → {payload.category or 'none'}")
         task.category = payload.category
     if changed:
         audit_log(
             db, user.id, "tasks", "edited", "task", task.id,
             {"changed_fields": list(changed.keys()), "by": user.full_name},
         )
+        for recipient_id in {task.assigner_id, task.assignee_id} - {user.id}:
+            notify(
+                db, recipient_id, NotificationType.TASK_UPDATED,
+                f"{user.full_name} changed '{task.title}': {', '.join(summary)}",
+                task_id=task.id, email_lines=lines,
+            )
     db.commit()
     db.refresh(task)
     return _out(db, user, task)

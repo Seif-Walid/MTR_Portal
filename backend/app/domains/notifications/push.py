@@ -102,6 +102,8 @@ TITLES = {
     "task_assigned": "New task",
     "task_status_changed": "Task update",
     "task_comment": "New comment",
+    "task_updated": "Task changed",
+    "task_deleted": "Task deleted",
     "request_received": "New request",
     "request_accepted": "Request accepted",
     "request_declined": "Request declined",

@@ -267,6 +267,7 @@ def set_blocked(db: Session, user: User, task: Task, is_blocked: bool, reason: s
                 NotificationType.TASK_STATUS_CHANGED,
                 f"'{task.title}' is now {'blocked' if is_blocked else 'unblocked'} ({user.full_name})",
                 task_id=task.id,
+                email_lines=[f"Reason: {task.blocked_reason}"] if task.blocked_reason else None,
             )
     db.commit()
     db.refresh(task)
@@ -316,6 +317,18 @@ def delete_task(db: Session, user: User, task: Task) -> None:
     db.query(Notification).filter(Notification.task_id == task.id).delete(
         synchronize_session=False
     )
+    # tell the people on it; the notification can't point at the task, which
+    # is about to be gone
+    for recipient_id in {task.assigner_id, task.assignee_id} - {user.id}:
+        notify(
+            db, recipient_id, NotificationType.TASK_DELETED,
+            f"{user.full_name} deleted the task '{task.title}'",
+            email_lines=[
+                f"It was assigned by {task.assigner.full_name} to {task.assignee.full_name}"
+                + (f", due {task.due_date:%a %d %b %Y}" if task.due_date else "")
+                + ". Its comments and files were removed with it."
+            ],
+        )
     db.query(WorkRequest).filter(WorkRequest.created_task_id == task.id).update(
         {WorkRequest.created_task_id: None}, synchronize_session=False
     )

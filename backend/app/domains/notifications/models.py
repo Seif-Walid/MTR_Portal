@@ -11,6 +11,8 @@ class NotificationType(StrEnum):
     TASK_ASSIGNED = "task_assigned"
     TASK_STATUS_CHANGED = "task_status_changed"
     TASK_COMMENT = "task_comment"
+    TASK_UPDATED = "task_updated"
+    TASK_DELETED = "task_deleted"
     REQUEST_RECEIVED = "request_received"
     REQUEST_ACCEPTED = "request_accepted"
     REQUEST_DECLINED = "request_declined"

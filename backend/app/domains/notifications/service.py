@@ -24,10 +24,13 @@ def notify(
     message: str,
     task_id: int | None = None,
     request_id: int | None = None,
+    email_lines: list[str] | None = None,
 ) -> Notification:
     """Queue an in-app notification. Caller owns the commit.
 
-    A task assignment also emails the assignee, after the commit."""
+    A task assignment also emails the assignee, after the commit; any other
+    change to a task (edit, status, blocked, deletion) emails the person
+    with `message` as the headline and `email_lines` as the specifics."""
     n = Notification(
         user_id=user_id, type=type_, message=message, task_id=task_id, request_id=request_id
     )
@@ -35,7 +38,42 @@ def notify(
     push.queue(db, n)
     if type_ ==NotificationType.TASK_ASSIGNED and task_id is not None:
         _queue_task_assigned_email(db, user_id, task_id)
+    elif type_ in TASK_CHANGE_TYPES:
+        _queue_task_change_email(db, user_id, message, task_id, email_lines or [])
     return n
+
+
+# Task notifications that also go out by email (assignment has its own mail;
+# comments stay in-app).
+TASK_CHANGE_TYPES = {
+    NotificationType.TASK_STATUS_CHANGED,
+    NotificationType.TASK_UPDATED,
+    NotificationType.TASK_DELETED,
+}
+
+
+def _queue_task_change_email(
+    db: Session, user_id: int, headline: str, task_id: int | None, lines: list[str]
+) -> None:
+    from app.domains.users.models import User
+
+    person = db.get(User, user_id)
+    if person is None or not person.email or not person.is_active:
+        return
+    link = f"{settings.frontend_url.rstrip('/')}/tasks?task={task_id}" if task_id else None
+    text = (
+        f"Hi {person.full_name},\n\n{headline}\n"
+        + ("\n" + "\n".join(lines) + "\n" if lines else "")
+        + (f"\nOpen it here:\n{link}\n" if link else "")
+    )
+    esc = html_lib.escape
+    html = (
+        f"<p>Hi {esc(person.full_name)},</p><p>{esc(headline)}</p>"
+        + "".join(f'<p style="white-space:pre-wrap">{esc(line)}</p>' for line in lines)
+        + (f'<p><a href="{esc(link)}">Open the task</a></p>' if link else "")
+    )
+    subject = headline.split("\n", 1)[0]
+    db.info.setdefault(_PENDING_KEY, []).append((person.email, subject[:200], text, html))
 
 
 def _queue_task_assigned_email(db: Session, user_id: int, task_id: int) -> None:
