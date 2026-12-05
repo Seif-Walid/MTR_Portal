@@ -33,6 +33,7 @@ import { api, ApiError } from '../../api/client';
 import type { FinanceFormOptions, LedgerEntry, LedgerKind } from '../../api/types';
 import { egp } from '../charts';
 import EmptyState from '../EmptyState';
+import { ProofDetail, ProofMark } from './ReceiptProof';
 
 const TABLE: Record<LedgerKind, string> = {
   dues: 'dues_payments',
@@ -141,6 +142,7 @@ export function Ledger({ seasonId, tick, opts, onChanged }: {
                     </span>
                   </div>
                 </div>
+                <ProofMark proof={e.proof} />
                 <span className="home-row__due">{e.date ? dayjs(e.date).format('D MMM') : '—'}</span>
                 <span className={`fin-amt is-${e.direction}`}>
                   {e.direction === 'in' ? '+' : e.direction === 'out' ? '−' : ''}{egp(e.amount)}
@@ -255,6 +257,10 @@ function EntryDrawer({ entry, opts, onClose, onChanged }: {
             </Descriptions.Item>
           )}
           {entry.note && <Descriptions.Item label="Note">{entry.note}</Descriptions.Item>}
+          <Descriptions.Item label={entry.kind === 'dues' ? 'Proof' : 'Receipt photo'}>
+            <ProofDetail kind={entry.kind} id={entry.id} proof={entry.proof} holder={holder}
+              canEdit={entry.can_edit} onSaved={onChanged} />
+          </Descriptions.Item>
         </Descriptions>
       ) : (
         <Form form={form} layout="vertical" onFinish={(v) => void save(v)} requiredMark={false}>

@@ -137,6 +137,16 @@ def run_daily(db: Session, today: date, *, season_id: int | None = None, force: 
     return sent
 
 
+def write_bills(db: Session) -> None:
+    """Write every active season's bills down (new months, fee changes, people
+    who joined or left a team)."""
+    from app.domains.finance import bills
+
+    for season in db.scalars(select(FinanceSeason).where(FinanceSeason.status == "active")):
+        bills.sync(db, season)
+        db.commit()
+
+
 # --- the runner ------------------------------------------------------------------------
 _started = False
 
@@ -150,6 +160,7 @@ def _loop() -> None:
             now = cairo_now()
             if now.hour >= SEND_FROM_HOUR and now.date() != last_day:
                 with SessionLocal() as db:
+                    write_bills(db)
                     done = run_daily(db, now.date())
                 if done:
                     log.info("dues mail: %d sent", len(done))

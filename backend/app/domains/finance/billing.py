@@ -9,7 +9,12 @@ each falling due on the season's `collect_day`. The one-time fee rides on the
 first installment. A dues exception can put one person on a season fee preset
 (a dues tier) instead.
 
-Payments pay off installments oldest first: a payment for an event pays that
+Every installment is also stored as a `DuesBill` row (see bills.py). A
+payment that settles a bill (`bill_id`) pays exactly that installment; the
+amount a settled bill was settled at is what it costs, even if the fee moves
+later.
+
+Other payments pay off installments oldest first: a payment for an event pays that
 event's installments; a payment with no event (spreadsheet-era rows) or one
 left over after its event is paid up is spread over the member's other
 installments by due date. What is still left is credit.
@@ -29,6 +34,8 @@ from sqlalchemy.orm import Session
 from app.domains.events.models import Event
 from app.domains.events.service import team_member_user_ids
 from app.domains.finance.models import (
+    BillStatus,
+    DuesBill,
     DuesDiscount,
     DuesEnrollment,
     DuesPayment,
@@ -127,6 +134,10 @@ class Account:
     # payment id -> [(event_id, month key, amount)] — what each payment paid off
     covers: dict[int, list[tuple[int | None, str, float]]] = field(default_factory=dict)
     payments: list[DuesPayment] = field(default_factory=list)
+    # bill id -> (event_id, month key) for the bills this member's payments settle
+    bill_of: dict[int, tuple[int | None, str]] = field(default_factory=dict)
+    # (event_id, month key) -> amount a settled bill was settled at
+    settled_at: dict[tuple[int | None, str], float] = field(default_factory=dict)
 
 
 def _schedule(season: FinanceSeason, tier: Fee, fee: float, start: date | None) -> list[Installment]:
@@ -212,6 +223,16 @@ def accounts(db: Session, season: FinanceSeason, member_ids: set[int] | None = N
     for p in db.scalars(pq.order_by(DuesPayment.paid_on, DuesPayment.id)):
         payments[p.member_id].append(p)
 
+    bq = select(DuesBill).where(DuesBill.season_id == season.id)
+    if member_ids is not None:
+        bq = bq.where(DuesBill.member_id.in_(member_ids))
+    bill_of: dict[int, dict[int, tuple[int | None, str]]] = defaultdict(dict)
+    settled: dict[int, dict[tuple[int | None, str], float]] = defaultdict(dict)
+    for b in db.scalars(bq):
+        bill_of[b.member_id][b.id] = (b.event_id, b.month)
+        if b.status == BillStatus.SETTLED:
+            settled[b.member_id][(b.event_id, b.month)] = float(b.amount or 0)
+
     team_event_of: dict[int, int] = {}
     out: dict[int, Account] = {}
     for uid in uids:
@@ -253,22 +274,39 @@ def accounts(db: Session, season: FinanceSeason, member_ids: set[int] | None = N
 
         acct = Account(uid, lines, years, disc, status, overridden,
                        "team" if derived.get(uid) else "manual", e.note if e is not None else None,
-                       e.id if e is not None else None, payments=payments.get(uid, []))
+                       e.id if e is not None else None, payments=payments.get(uid, []),
+                       bill_of=bill_of.get(uid, {}), settled_at=settled.get(uid, {}))
         _settle(acct)
         out[uid] = acct
     # payers on no roster still need their payments seen
     for uid, ps in payments.items():
         if uid not in out:
-            acct = Account(uid, [], 0, 0.0, EnrollmentStatus.ACTIVE, False, "none", None, None, payments=ps)
+            acct = Account(uid, [], 0, 0.0, EnrollmentStatus.ACTIVE, False, "none", None, None, payments=ps,
+                           bill_of=bill_of.get(uid, {}))
             _settle(acct)
             out[uid] = acct
     return out
 
 
 def _settle(acct: Account) -> None:
+    for line in acct.lines:
+        for inst in line.installments:
+            kept = acct.settled_at.get((line.event_id, _month_key(inst.month)))
+            if kept is not None:
+                inst.amount = kept
+
+    # a payment that settles a bill pays that very installment first
+    where = {(ln.event_id, _month_key(i.month)): (ln, i) for ln in acct.lines for i in ln.installments}
+    leftovers: list[tuple[DuesPayment, float]] = []
     by_event: dict[int | None, list[DuesPayment]] = defaultdict(list)
     line_events = {ln.event_id for ln in acct.lines if ln.event_id is not None}
     for p in acct.payments:
+        target = where.get(acct.bill_of.get(p.bill_id)) if p.bill_id is not None else None
+        if target is not None and (p.amount or 0) > 0:
+            left = _apply(acct, p, float(p.amount), [target])
+            if left > CENT:
+                leftovers.append((p, left))
+            continue
         by_event[p.event_id if p.event_id in line_events else None].append(p)
 
     def ordered(lines: list[Line]) -> list[tuple[Line, Installment]]:
@@ -283,6 +321,7 @@ def _settle(acct: Account) -> None:
             if left > CENT:
                 pool.append((p, left))
     pool += _net(by_event.get(None, []))
+    pool += leftovers
     pool.sort(key=lambda pa: (pa[0].paid_on, pa[0].id))
     every = ordered(acct.lines)
     credit = 0.0

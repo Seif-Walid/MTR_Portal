@@ -9,13 +9,13 @@ from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.domains.access import service as access
 from app.domains.audit import service as audit
 from app.domains.auth.deps import DB, CurrentUser
 from app.domains.events.models import Event, EventTeam
-from app.domains.finance import billing, dues_jobs, entries, receipts, service
+from app.domains.finance import billing, bills, dues_jobs, entries, proofs, receipts, service
 from app.domains.finance import seasons as _seasons  # noqa: F401 - keeps event seasons in step
 from app.domains.finance.models import (
     DuesPayment,
@@ -63,7 +63,10 @@ def dashboard(db: DB, user: CurrentUser, season_id: int | None = None) -> dict:
 def dues(db: DB, user: CurrentUser, season_id: int | None = None) -> dict:
     """The season's dues roster with the monthly payment grid and projection."""
     access.require_privilege(db, user, "finance.view")
-    return service.dues_ledger(db, _season_or_current(db, season_id))
+    season = _season_or_current(db, season_id)
+    bills.sync(db, season)
+    db.commit()
+    return service.dues_ledger(db, season)
 
 
 @router.get("/cash")
@@ -139,22 +142,35 @@ def _today() -> date:
     return date.today()
 
 
+class ProofFields(BaseModel):
+    """Every money form: a receipt file, or the box saying there was none."""
+
+    proof: proofs.ProofFileIn | None = Field(default=None, description="Photo/PDF of the receipt, base64.")
+    no_receipt: bool = Field(default=False, description="Tick only when there really was no receipt.")
+
+    def proof_args(self) -> dict:
+        f = proofs.decode(self.proof)
+        proofs.require(f, self.no_receipt)
+        return {"proof": f, "no_receipt": self.no_receipt and f is None}
+
+
 class DuesLineIn(BaseModel):
     event_id: int | None = None
     amount: float
 
 
-class DuesIn(BaseModel):
+class DuesIn(ProofFields):
     member_id: int
     amount: float | None = Field(default=None, description="Split over the member's events oldest-due first when `lines` is not given.")
     lines: list[DuesLineIn] | None = Field(default=None, description="How much goes to each event the member owes for.")
+    bill_ids: list[int] | None = Field(default=None, description="Settle exactly these bills (each pays what is still unpaid on it). A bill is settled only once.")
     method_id: int | None = None
     paid_on: date | None = None
     reference: str | None = Field(default=None, max_length=255)
     note: str | None = Field(default=None, max_length=2000)
 
 
-class FundingIn(BaseModel):
+class FundingIn(ProofFields):
     amount: float
     method_id: int | None = None
     received_on: date | None = None
@@ -166,7 +182,7 @@ class FundingIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-class SpendingIn(BaseModel):
+class SpendingIn(ProofFields):
     item: str = Field(min_length=1, max_length=255)
     amount: float | None = None
     count: float | None = None
@@ -183,7 +199,7 @@ class SpendingIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-class HandoverIn(BaseModel):
+class HandoverIn(ProofFields):
     to_user_id: int
     amount: float
     fees: float | None = None
@@ -206,7 +222,8 @@ def money_in_dues(payload: DuesIn, db: DB, user: CurrentUser) -> dict:
         db, user, member_id=payload.member_id, amount=payload.amount,
         lines=[ln.model_dump() for ln in payload.lines] if payload.lines else None,
         method_id=payload.method_id, paid_on=payload.paid_on or _today(),
-        reference=payload.reference, note=payload.note)
+        reference=payload.reference, note=payload.note, bill_ids=payload.bill_ids,
+        **payload.proof_args())
     first = db.scalar(select(DuesPayment.id).where(DuesPayment.receipt_id == r.id).order_by(DuesPayment.id))
     db.commit()
     return {"kind": "dues", "id": first, "receipt_id": r.id, "number": r.number}
@@ -218,7 +235,8 @@ def money_in_funding(payload: FundingIn, db: DB, user: CurrentUser) -> dict:
     f = entries.log_funding(db, user, amount=payload.amount, method_id=payload.method_id,
                             received_on=payload.received_on or _today(), funding_id=payload.funding_id,
                             party_id=payload.party_id, party_name=payload.party_name,
-                            source=payload.source, type_id=payload.type_id, note=payload.note)
+                            source=payload.source, type_id=payload.type_id, note=payload.note,
+                            **payload.proof_args())
     db.commit()
     return {"kind": "funding", "id": f.id}
 
@@ -226,7 +244,9 @@ def money_in_funding(payload: FundingIn, db: DB, user: CurrentUser) -> dict:
 @router.post("/money-out")
 def money_out(payload: SpendingIn, db: DB, user: CurrentUser) -> dict:
     access.require_privilege(db, user, "finance.handle_cash")
-    s = entries.log_spending(db, user, **{**payload.model_dump(), "spent_on": payload.spent_on or _today()})
+    fields = payload.model_dump(exclude={"proof", "no_receipt"})
+    s = entries.log_spending(db, user, **{**fields, "spent_on": payload.spent_on or _today()},
+                             **payload.proof_args())
     db.commit()
     return {"kind": "spending", "id": s.id}
 
@@ -234,7 +254,8 @@ def money_out(payload: SpendingIn, db: DB, user: CurrentUser) -> dict:
 @router.post("/handover")
 def handover(payload: HandoverIn, db: DB, user: CurrentUser) -> dict:
     access.require_privilege(db, user, "finance.handle_cash")
-    t = entries.handover(db, user, **{**payload.model_dump(), "on": payload.on or _today()})
+    fields = payload.model_dump(exclude={"proof", "no_receipt"})
+    t = entries.handover(db, user, **{**fields, "on": payload.on or _today()}, **payload.proof_args())
     db.commit()
     return {"kind": "handover", "id": t.id}
 
@@ -275,6 +296,34 @@ def update_entry(kind: Literal["dues", "funding", "spending", "handover"], entry
     entries.update_entry(db, user, kind, entry_id, payload, _edit_any(db, user))
     db.commit()
     return {"ok": True}
+
+
+@router.put("/entries/{kind}/{entry_id}/proof")
+def set_entry_proof(kind: Literal["dues", "funding", "spending", "handover"], entry_id: int,
+                    payload: ProofFields, db: DB, user: CurrentUser) -> dict:
+    """Attach the receipt to a logged entry afterwards, or say it had none."""
+    access.require_privilege(db, user, "finance.handle_cash")
+    f = proofs.decode(payload.proof)
+    out = entries.set_proof(db, user, kind, entry_id, f, payload.no_receipt and f is None, _edit_any(db, user))
+    db.commit()
+    return out
+
+
+@router.get("/entries/{kind}/{entry_id}/proof")
+def get_entry_proof(kind: Literal["dues", "funding", "spending", "handover"], entry_id: int,
+                    db: DB, user: CurrentUser) -> Response:
+    access.require_privilege(db, user, "finance.view")
+    obj = db.get(proofs.MODELS[kind], entry_id)
+    if obj is None:
+        raise HTTPException(404, "No such entry.")
+    model, oid = (DuesReceipt, obj.receipt_id) if kind == "dues" else (proofs.MODELS[kind], obj.id)
+    row = proofs.load_bytes(db, model, oid) if oid else None
+    if row is None or not row.proof:
+        raise HTTPException(404, "No receipt attached.")
+    name = (row.proof_name or f"receipt-{kind}-{entry_id}").replace('"', "")
+    return Response(row.proof, media_type=row.proof_mime or "application/octet-stream",
+                    headers={"Content-Disposition": f'inline; filename="{name}"',
+                             "Cache-Control": "private, no-store"})
 
 
 @router.delete("/entries/{kind}/{entry_id}")
@@ -454,8 +503,10 @@ def _dues_view(db: DB, member_id: int, season_id: int | None) -> dict:
     if season is None:
         return {"seasons": [], "season": None, "statement": None, "receipts": [], "other_payments": []}
     today = date.today()
-    acct = billing.accounts(db, season, {member_id}).get(member_id)
+    acct = bills.sync(db, season, {member_id}).get(member_id)
+    db.commit()  # the bills are now written down
     st = billing.statement(acct, season, today) if acct else billing.member_statement(db, season, member_id, today)
+    bills.annotate(db, st, season, member_id)
     covers = acct.covers if acct else {}
     recs = list(db.scalars(select(DuesReceipt).where(DuesReceipt.season_id == season.id,
                                                     DuesReceipt.member_id == member_id)
@@ -485,10 +536,14 @@ def my_dues(db: DB, user: CurrentUser, season_id: int | None = None) -> dict:
     """Your own dues: what each event costs you this season, month by month,
     what you've paid (with receipts), what you owe now and how late it is."""
     out = _dues_view(db, user.id, season_id)
-    out["methods"] = [{"id": o.id, "name": o.value} for o in db.scalars(
+    out["methods"] = _methods(db)
+    return out
+
+
+def _methods(db) -> list[dict]:
+    return [{"id": o.id, "name": o.value} for o in db.scalars(
         select(FinanceOption).where(FinanceOption.list_key == OptionList.PAYMENT_METHOD)
         .order_by(FinanceOption.sort_order, FinanceOption.id))]
-    return out
 
 
 @router.get("/members/{member_id}/dues")
@@ -497,7 +552,12 @@ def member_dues(member_id: int, db: DB, user: CurrentUser, season_id: int | None
     access.require_privilege(db, user, "finance.view")
     if db.get(User, member_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such member")
-    return _dues_view(db, member_id, season_id)
+    out = _dues_view(db, member_id, season_id)
+    # a cash holder can mark this member's bills settled from here
+    out["can_settle"] = access.has_privilege(db, user, "finance.handle_cash")
+    if out["can_settle"]:
+        out["methods"] = _methods(db)
+    return out
 
 
 @router.post("/me/report-payment")
@@ -507,6 +567,7 @@ async def report_payment(
     paid_on: date = Form(...),
     amount: float | None = Form(None),
     lines: str | None = Form(None, description='JSON [{"event_id": 1, "amount": 600}]'),
+    bill_ids: str | None = Form(None, description="JSON [12, 13] — the bills this proof is for"),
     reference: str | None = Form(None, max_length=255),
     note: str | None = Form(None, max_length=2000),
     season_id: int | None = Form(None),
@@ -517,14 +578,15 @@ async def report_payment(
     receipt by mail."""
     try:
         parsed = json.loads(lines) if lines else None
-    except ValueError:
+        bills_wanted = [int(b) for b in json.loads(bill_ids)] if bill_ids else None
+    except (ValueError, TypeError):
         raise HTTPException(422, "Bad lines")
     data = None
     if proof is not None and proof.filename:
         data = await proof.read(receipts.MAX_PROOF + 1)
     r = receipts.report(db, user, season_id=season_id, amount=amount, lines=parsed, method_id=method_id,
                         paid_on=paid_on, reference=reference, note=note, proof=data,
-                        proof_mime=proof.content_type if data else None)
+                        proof_mime=proof.content_type if data else None, bill_ids=bills_wanted)
     db.commit()
     return {"id": r.id, "status": r.status}
 
@@ -535,9 +597,11 @@ def withdraw_report(receipt_id: int, db: DB, user: CurrentUser) -> dict:
     r = db.get(DuesReceipt, receipt_id)
     if r is None or r.member_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such report")
-    if r.status != ReceiptStatus.PENDING:
+    # conditional: a holder confirming it at this very moment wins
+    gone = db.execute(delete(DuesReceipt).where(DuesReceipt.id == r.id, DuesReceipt.status == ReceiptStatus.PENDING)
+                      .execution_options(synchronize_session=False)).rowcount
+    if not gone:
         raise HTTPException(409, "Only a report still waiting can be withdrawn")
-    db.delete(r)
     db.commit()
     return {"ok": True}
 

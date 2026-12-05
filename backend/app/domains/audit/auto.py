@@ -105,7 +105,10 @@ def _columns(obj):
 def _snapshot(obj) -> dict:
     """Every set column of a row (created / deleted), secrets masked."""
     out = {}
+    unloaded = inspect(obj).unloaded  # deferred columns (file bytes): never loaded just to log them
     for key in _columns(obj):
+        if key in unloaded:
+            continue
         value = getattr(obj, key, None)
         if value is None or value == "":
             continue

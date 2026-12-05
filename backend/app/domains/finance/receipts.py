@@ -7,7 +7,10 @@ Three ways one comes to exist:
 
 Only a confirmed receipt has a number and payment lines, so a pending report
 never counts as paid or as cash someone holds. Confirming mails the member the
-receipt PDF (see mails.py)."""
+receipt PDF (see mails.py).
+
+Whichever way it comes in, money that pays a bill in full goes through
+`bills.settle` — the one gate that lets a bill be settled only once."""
 
 from __future__ import annotations
 
@@ -15,19 +18,22 @@ import json
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.domains.events.models import Event
-from app.domains.finance import billing, mails
+from app.domains.finance import billing, bills, mails, proofs
 from app.domains.finance.entries import _audit, _option, _season_open, season_for
 from app.domains.finance.models import (
+    BillStatus,
+    DuesBill,
     DuesPayment,
     DuesReceipt,
     FinanceOption,
     FinanceSeason,
     OptionList,
     ReceiptStatus,
+    SettledHow,
 )
 from app.domains.users.models import User
 
@@ -119,31 +125,68 @@ def _finish(db: Session, r: DuesReceipt, confirmer: User) -> None:
 
 
 # --- the three ways in ------------------------------------------------------------
+def _pay(db: Session, r: DuesReceipt, season: FinanceSeason, *, bill_ids: list[int],
+         lines: list[dict], actor: User, how: str) -> None:
+    """Settle the bills (named, or covered in full by the amounts), then log
+    whatever is left over as plain amount lines."""
+    accts = bills.sync(db, season, {r.member_id})
+    auto, rest = bills.cover(db, season, r.member_id, lines, accts) if lines else ([], [])
+    total = bills.settle(db, r, list(bill_ids) + [b for b in auto if b not in bill_ids],
+                         actor=actor, how=how, accts=accts)
+    _make_lines(db, r, rest, actor.id, actor.id)
+    r.total = round(total + sum(ln["amount"] for ln in rest), 2)
+    if r.total <= 0:
+        _bad("Nothing left to pay on those bills.")
+
+
+def _bill_lines(db: Session, season: FinanceSeason, member_id: int, bill_ids: list[int]) -> list[dict]:
+    """What a member owes on each named bill right now; refuses settled ones."""
+    accts = bills.sync(db, season, {member_id})
+    unpaid = bills._unpaid_by_bill(accts.get(member_id))
+    out = []
+    for bid in dict.fromkeys(bill_ids):
+        b = db.get(DuesBill, bid)
+        if b is None or b.member_id != member_id or b.season_id != season.id:
+            _bad("That bill isn't one of yours for this season.")
+        if b.status != BillStatus.OPEN:
+            raise bills._already(db, b)
+        out.append({"bill_id": b.id, "event_id": b.event_id, "month": b.month,
+                    "amount": round(unpaid.get((b.event_id, b.month), float(b.amount or 0)), 2)})
+    return out
+
+
+# --- the three ways in ------------------------------------------------------------
 def record(db: Session, user: User, *, member_id: int, amount: float | None, lines: list[dict] | None,
-           method_id: int | None, paid_on: date, reference: str | None, note: str | None) -> DuesReceipt:
-    """A holder logs money a member handed them: confirmed, numbered, mailed."""
+           method_id: int | None, paid_on: date, reference: str | None, note: str | None,
+           bill_ids: list[int] | None = None, proof: tuple | None = None,
+           no_receipt: bool = False) -> DuesReceipt:
+    """A holder says these bills are paid (or logs an amount, which settles
+    every bill it covers in full): confirmed, numbered, mailed."""
     if db.get(User, member_id) is None:
         _bad("Unknown member.")
     season = season_for(db, paid_on)
     method = _option(db, method_id, OptionList.PAYMENT_METHOD, "payment method", required=True)
-    clean = _clean_lines(db, season, member_id, lines, amount, paid_on)
-    total = round(sum(ln["amount"] for ln in clean), 2)
-    if total <= 0 or any(ln["amount"] < 0 for ln in clean):
-        _bad("Enter what they paid. Refunds are corrected in the Advanced grid.")
-    r = DuesReceipt(season_id=season.id, member_id=member_id, paid_on=paid_on, total=total,
+    clean: list[dict] = []
+    if not bill_ids:
+        clean = _clean_lines(db, season, member_id, lines, amount, paid_on)
+        if sum(ln["amount"] for ln in clean) <= 0 or any(ln["amount"] < 0 for ln in clean):
+            _bad("Enter what they paid. Refunds are corrected in the Advanced grid.")
+    r = DuesReceipt(season_id=season.id, member_id=member_id, paid_on=paid_on, total=0,
                     method_id=method, reference=(reference or None), note=(note or None),
                     status=ReceiptStatus.PENDING, submitted_by_id=user.id)
+    proofs.put(r, proof, no_receipt)
     db.add(r)
     db.flush()
-    _make_lines(db, r, clean, user.id, user.id)
+    _pay(db, r, season, bill_ids=bill_ids or [], lines=clean, actor=user, how=SettledHow.RECORDED)
     _finish(db, r, user)
     return r
 
 
 def report(db: Session, member: User, *, season_id: int | None, amount: float | None, lines: list[dict] | None,
            method_id: int | None, paid_on: date, reference: str | None, note: str | None,
-           proof: bytes | None, proof_mime: str | None) -> DuesReceipt:
-    """A member says they paid (InstaPay, bank, …): waits for a holder."""
+           proof: bytes | None, proof_mime: str | None, bill_ids: list[int] | None = None) -> DuesReceipt:
+    """A member says they paid (InstaPay, bank, …) — for named bills, or an
+    amount — with proof: waits for a holder to approve it."""
     season = db.get(FinanceSeason, season_id) if season_id else season_for(db, paid_on)
     if season is None:
         _bad("No such season.", 404)
@@ -151,7 +194,15 @@ def report(db: Session, member: User, *, season_id: int | None, amount: float | 
     if paid_on > date.today():
         _bad("The payment date can't be in the future.")
     method = _option(db, method_id, OptionList.PAYMENT_METHOD, "payment method", required=True)
-    clean = _clean_lines(db, season, member.id, lines, amount, paid_on)
+    if bill_ids:
+        clean = _bill_lines(db, season, member.id, bill_ids)
+        waiting = bills.pending_bill_ids(db, member.id, season.id)
+        dup = [ln for ln in clean if ln["bill_id"] in waiting]
+        if dup:
+            _bad(f"You already sent proof for {db.get(DuesBill, dup[0]['bill_id']).text}; "
+                 "it is waiting for finance.", 409)
+    else:
+        clean = _clean_lines(db, season, member.id, lines, amount, paid_on)
     total = round(sum(ln["amount"] for ln in clean), 2)
     if total <= 0:
         _bad("Enter what you paid.")
@@ -172,35 +223,54 @@ def report(db: Session, member: User, *, season_id: int | None, amount: float | 
     return r
 
 
-def _pending(db: Session, receipt_id: int) -> DuesReceipt:
+def _pending(db: Session, receipt_id: int, to: str) -> DuesReceipt:
+    """Claim a pending report for one decision. The status flips with a
+    conditional UPDATE, so two holders clicking at once can't both act on it."""
     r = db.get(DuesReceipt, receipt_id)
     if r is None:
         _bad("No such receipt.", 404)
-    if r.status != ReceiptStatus.PENDING:
-        _bad(f"That payment was already {r.status}.", 409)
     _season_open(db.get(FinanceSeason, r.season_id))
+    won = db.execute(update(DuesReceipt).where(DuesReceipt.id == r.id, DuesReceipt.status == ReceiptStatus.PENDING)
+                     .values(status=to).execution_options(synchronize_session=False)).rowcount == 1
+    db.expire(r)
+    if not won:
+        _bad(f"That payment was already {r.status}.", 409)
     return r
 
 
-def confirm(db: Session, user: User, receipt_id: int, *, lines: list[dict] | None = None,
-            method_id: int | None = None, paid_on: date | None = None) -> DuesReceipt:
-    """A holder checked their account and the money is there: it becomes theirs."""
-    r = _pending(db, receipt_id)
+def confirm(db: Session, user: User, receipt_id: int, **kw) -> DuesReceipt:
+    """A holder checked their account and the money is there: the bills the
+    member sent proof for are settled (unless someone settled one first — then
+    nothing is, the report stays pending, and the holder is told which) and
+    the money becomes theirs."""
+    with db.begin_nested():
+        return _confirm(db, user, receipt_id, **kw)
+
+
+def _confirm(db: Session, user: User, receipt_id: int, *, lines: list[dict] | None = None,
+             method_id: int | None = None, paid_on: date | None = None) -> DuesReceipt:
+    r = _pending(db, receipt_id, ReceiptStatus.CONFIRMED)
     if paid_on is not None:
         r.paid_on = paid_on
     if method_id is not None:
         r.method_id = _option(db, method_id, OptionList.PAYMENT_METHOD, "payment method", required=True)
     season = db.get(FinanceSeason, r.season_id)
-    clean = _clean_lines(db, season, r.member_id, lines or json.loads(r.requested_lines or "[]"),
-                         r.total, r.paid_on)
-    r.total = round(sum(ln["amount"] for ln in clean), 2)
-    _make_lines(db, r, clean, user.id, user.id)
+    requested = json.loads(r.requested_lines or "[]")
+    if lines:  # the holder re-split it by hand: amounts, settling whatever they cover
+        bill_ids, amounts = [], _clean_lines(db, season, r.member_id, lines, None, r.paid_on)
+    else:
+        bill_ids = [ln["bill_id"] for ln in requested if ln.get("bill_id")]
+        amounts = [{"event_id": ln.get("event_id"), "amount": ln["amount"]}
+                   for ln in requested if not ln.get("bill_id")]
+        if amounts:
+            amounts = _clean_lines(db, season, r.member_id, amounts, None, r.paid_on)
+    _pay(db, r, season, bill_ids=bill_ids, lines=amounts, actor=user, how=SettledHow.APPROVED)
     _finish(db, r, user)
     return r
 
 
 def reject(db: Session, user: User, receipt_id: int, reason: str) -> DuesReceipt:
-    r = _pending(db, receipt_id)
+    r = _pending(db, receipt_id, ReceiptStatus.REJECTED)
     r.status = ReceiptStatus.REJECTED
     r.reject_reason = (reason or "").strip() or None
     r.confirmed_by_id = user.id
@@ -229,7 +299,8 @@ def receipt_out(db: Session, r: DuesReceipt, *, names: dict | None = None) -> di
     covers = names.get("covers", {})
     lines = []
     for ln in raw:
-        months = sorted({m for (eid, m, _a) in covers.get(ln.get("payment_id"), [])})
+        months = sorted({m for (eid, m, _a) in covers.get(ln.get("payment_id"), [])}) \
+            or ([ln["month"]] if ln.get("month") else [])
         lines.append({"event_id": ln.get("event_id"),
                       "event": events.get(ln.get("event_id")) or f"{season_name(db, r)} dues",
                       "amount": ln["amount"], "months": months})
