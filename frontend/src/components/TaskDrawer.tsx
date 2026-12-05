@@ -1,8 +1,9 @@
-import { CloudOutlined, DeleteOutlined, LinkOutlined, PaperClipOutlined, StopOutlined, UploadOutlined } from '@ant-design/icons';
+import { CloudOutlined, DeleteOutlined, EditOutlined, LinkOutlined, PaperClipOutlined, StopOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   Alert,
   Avatar,
   Button,
+  DatePicker,
   Descriptions,
   Divider,
   Drawer,
@@ -10,17 +11,18 @@ import {
   List,
   Popconfirm,
   Progress,
+  Segmented,
   Space,
   Typography,
   Upload,
   message,
 } from 'antd';
-import dayjs from 'dayjs';
+import dayjs, { type Dayjs } from 'dayjs';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { api, ApiError } from '../api/client';
-import type { Attachment, Task, TaskHistoryEntry, TaskStatus } from '../api/types';
+import type { Attachment, Priority, Task, TaskHistoryEntry, TaskStatus } from '../api/types';
 import { can, useAuth } from '../auth/AuthContext';
 import { MOVE_LABELS, PriorityTag, STATUS_META, StatusTag } from './tags';
 import EmptyState from './EmptyState';
@@ -109,6 +111,10 @@ export default function TaskDrawer({
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [linkUrl, setLinkUrl] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<{ title: string; description: string; due: Dayjs | null; priority: Priority }>({
+    title: '', description: '', due: null, priority: 'medium',
+  });
 
   useEffect(() => {
     api.get<{ connected: boolean; max_upload_mb: number }>('/api/drive/status').then(setDrive).catch(() => {});
@@ -126,6 +132,7 @@ export default function TaskDrawer({
     setBatch(null);
     setBlocking(false);
     setBlockReason('');
+    setEditing(false);
     if (taskId !== null) {
       void load(taskId);
       api.get<TaskHistoryEntry[]>(`/api/tasks/${taskId}/history`).then(setHistory).catch(() => {});
@@ -164,6 +171,47 @@ export default function TaskDrawer({
   const isAssignee = task?.assignee.id === me.id;
   const isAssigner = task?.assigner.id === me.id;
   const canToggleBlocked = isAssignee || isAssigner || me.level?.rank === 1;
+  const canEdit = isAssigner || me.level?.rank === 1;
+
+  const startEdit = () => {
+    if (!task) return;
+    setDraft({
+      title: task.title,
+      description: task.description ?? '',
+      due: task.due_date ? dayjs(task.due_date) : null,
+      priority: task.priority,
+    });
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    if (!task || !draft.title.trim()) return;
+    const body: Record<string, unknown> = {};
+    if (draft.title.trim() !== task.title) body.title = draft.title.trim();
+    if (draft.description !== (task.description ?? '')) body.description = draft.description;
+    if (draft.priority !== task.priority) body.priority = draft.priority;
+    const newDue = draft.due ? draft.due.format('YYYY-MM-DD') : null;
+    if (newDue !== (task.due_date ?? null)) {
+      if (newDue) body.due_date = newDue;
+      else body.clear_due_date = true;
+    }
+    if (Object.keys(body).length === 0) {
+      setEditing(false);
+      return;
+    }
+    setBusy(true);
+    try {
+      setTask(await api.patch<Task>(`/api/tasks/${task.id}`, body));
+      await refreshHistory(task.id);
+      setEditing(false);
+      onChanged();
+      message.success(task.assignee.id === me.id ? 'Task updated' : `Task updated — ${task.assignee.full_name} was emailed`);
+    } catch (e) {
+      message.error(e instanceof ApiError ? e.message : 'Could not save the changes');
+    } finally {
+      setBusy(false);
+    }
+  };
   // the server says which moves this person may make
   const actions = task
     ? task.allowed_moves.map((to) => ({ to, ...(MOVE_LABELS[`${task.status}>${to}`] ?? { label: to }) }))
@@ -273,18 +321,27 @@ export default function TaskDrawer({
       width={560}
       title={task?.title ?? 'Task'}
       extra={
-        task && can(me, 'tasks.delete') ? (
-          <Popconfirm
-            title="Delete this task?"
-            description={`"${task.title}" and its comments and files are removed for good.`}
-            okText="Delete"
-            okButtonProps={{ danger: true }}
-            onConfirm={removeTask}
-          >
-            <Button danger icon={<DeleteOutlined />} loading={busy} aria-label="Delete task">
-              Delete
-            </Button>
-          </Popconfirm>
+        task && (canEdit || can(me, 'tasks.delete')) ? (
+          <Space>
+            {canEdit && !editing && (
+              <Button icon={<EditOutlined />} onClick={startEdit}>
+                Edit
+              </Button>
+            )}
+            {can(me, 'tasks.delete') && (
+              <Popconfirm
+                title="Delete this task?"
+                description={`"${task.title}" and its comments and files are removed for good.`}
+                okText="Delete"
+                okButtonProps={{ danger: true }}
+                onConfirm={removeTask}
+              >
+                <Button danger icon={<DeleteOutlined />} loading={busy} aria-label="Delete task">
+                  Delete
+                </Button>
+              </Popconfirm>
+            )}
+          </Space>
         ) : null
       }
     >
@@ -360,10 +417,62 @@ export default function TaskDrawer({
               </Descriptions.Item>
             )}
           </Descriptions>
-          {task.description && (
-            <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>
-              {task.description}
-            </Typography.Paragraph>
+          {editing ? (
+            <Space direction="vertical" style={{ width: '100%', marginTop: 8 }} size={10}>
+              <div>
+                <Typography.Text type="secondary">Title</Typography.Text>
+                <Input value={draft.title} maxLength={255}
+                  onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+              </div>
+              <div>
+                <Typography.Text type="secondary">Due date</Typography.Text>
+                <DatePicker style={{ width: '100%' }} value={draft.due} allowClear format="DD MMM YYYY"
+                  onChange={(d) => setDraft({ ...draft, due: d })} />
+                {task.due_date && draft.due && !draft.due.isSame(dayjs(task.due_date), 'day') && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {draft.due.isBefore(dayjs(task.due_date)) ? 'Sooner' : 'Later'} than{' '}
+                    {dayjs(task.due_date).format('DD MMM YYYY')}
+                  </Typography.Text>
+                )}
+              </div>
+              <div>
+                <Typography.Text type="secondary">Priority</Typography.Text>
+                <div>
+                  <Segmented<Priority>
+                    value={draft.priority}
+                    onChange={(v) => setDraft({ ...draft, priority: v })}
+                    options={[
+                      { label: 'Low', value: 'low' },
+                      { label: 'Medium', value: 'medium' },
+                      { label: 'High', value: 'high' },
+                      { label: 'Urgent', value: 'urgent' },
+                    ]}
+                  />
+                </div>
+              </div>
+              <div>
+                <Typography.Text type="secondary">Description</Typography.Text>
+                <Input.TextArea value={draft.description} autoSize={{ minRows: 3, maxRows: 12 }}
+                  onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+              </div>
+              <Space>
+                <Button type="primary" loading={busy} disabled={!draft.title.trim()} onClick={saveEdit}>
+                  Save changes
+                </Button>
+                <Button onClick={() => setEditing(false)}>Cancel</Button>
+              </Space>
+              {task.assignee.id !== me.id && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {task.assignee.full_name} gets an email listing what changed.
+                </Typography.Text>
+              )}
+            </Space>
+          ) : (
+            task.description && (
+              <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>
+                {task.description}
+              </Typography.Paragraph>
+            )
           )}
 
           {canToggleBlocked && !task.is_blocked && (
